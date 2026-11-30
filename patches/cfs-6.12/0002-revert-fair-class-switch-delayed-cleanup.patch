@@ -1,0 +1,43 @@
+From 37a1b3a69f444a047f6342e51fda9ac7f0e8040e Mon Sep 17 00:00:00 2001
+From: Kasra Panahi <kasrapanahi2@gmail.com>
+Date: Sun, 29 Nov 2026 23:30:09 -0500
+Subject: [PATCH] Revert "sched: Fix delayed_dequeue vs switched_from_fair()"
+
+Reverts upstream 98442f0ccd828ac42e89281a815e9e7a97533822.
+Partial reversal: restore only the fair.c sched_delayed cleanup block in
+switched_from_fair(), for removal by later delayed-dequeue reversals.
+Keep __setscheduler_class() and class-change delayed dequeue as generic
+hooks that become inert; sched_ext fix 5db91545ef8 depends on the helper.
+Conflicts fixed by hand: kernel/sched/core.c, ext.c, sched.h, syscalls.c:
+restore HEAD to retain the generic hooks and dependent sched_ext changes.
+---
+ kernel/sched/fair.c | 16 ++++++++++++++++
+ 1 file changed, 16 insertions(+)
+
+diff --git a/kernel/sched/fair.c b/kernel/sched/fair.c
+index b4c3277cd56..eb11a428c0d 100644
+--- a/kernel/sched/fair.c
++++ b/kernel/sched/fair.c
+@@ -13177,6 +13177,22 @@ static void attach_task_cfs_rq(struct task_struct *p)
+ static void switched_from_fair(struct rq *rq, struct task_struct *p)
+ {
+ 	detach_task_cfs_rq(p);
++	/*
++	 * Since this is called after changing class, this is a little weird
++	 * and we cannot use DEQUEUE_DELAYED.
++	 */
++	if (p->se.sched_delayed) {
++		/* First, dequeue it from its new class' structures */
++		dequeue_task(rq, p, DEQUEUE_NOCLOCK | DEQUEUE_SLEEP);
++		/*
++		 * Now, clean up the fair_sched_class side of things
++		 * related to sched_delayed being true and that wasn't done
++		 * due to the generic dequeue not using DEQUEUE_DELAYED.
++		 */
++		finish_delayed_dequeue_entity(&p->se);
++		p->se.rel_deadline = 0;
++		__block_task(rq, p);
++	}
+ }
+ 
+ static void switched_to_fair(struct rq *rq, struct task_struct *p)
