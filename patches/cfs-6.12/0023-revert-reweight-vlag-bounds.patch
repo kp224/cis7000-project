@@ -1,0 +1,55 @@
+From 002459a30af5c8da44eae6226bf2dd7f0b78190a Mon Sep 17 00:00:00 2001
+From: Kasra Panahi <kasrapanahi2@gmail.com>
+Date: Mon, 30 Nov 2026 00:27:27 -0500
+Subject: [PATCH] Revert "sched/eevdf: Prevent vlag from going out of bounds in
+ reweight_eevdf()"
+
+Reverts upstream 1560d1f6eb6b398bddd80c16676776c0325fe5fe.
+Restore the unbounded reweight lag calculation before reverting EEVDF reweighting.
+Conflicts fixed by hand: None.
+
+Plain-revert check: identical.
+---
+ kernel/sched/fair.c | 18 ++++++------------
+ 1 file changed, 6 insertions(+), 12 deletions(-)
+
+diff --git a/kernel/sched/fair.c b/kernel/sched/fair.c
+index a59ce9247b2..70487c4748e 100644
+--- a/kernel/sched/fair.c
++++ b/kernel/sched/fair.c
+@@ -689,21 +689,15 @@ u64 avg_vruntime(struct cfs_rq *cfs_rq)
+  *
+  * XXX could add max_slice to the augmented data to track this.
+  */
+-static s64 entity_lag(u64 avruntime, struct sched_entity *se)
+-{
+-	s64 vlag, limit;
+-
+-	vlag = avruntime - se->vruntime;
+-	limit = calc_delta_fair(max_t(u64, 2*se->slice, TICK_NSEC), se);
+-
+-	return clamp(vlag, -limit, limit);
+-}
+-
+ static void update_entity_lag(struct cfs_rq *cfs_rq, struct sched_entity *se)
+ {
++	s64 lag, limit;
++
+ 	SCHED_WARN_ON(!se->on_rq);
++	lag = avg_vruntime(cfs_rq) - se->vruntime;
+ 
+-	se->vlag = entity_lag(avg_vruntime(cfs_rq), se);
++	limit = calc_delta_fair(max_t(u64, 2*se->slice, TICK_NSEC), se);
++	se->vlag = clamp(lag, -limit, limit);
+ }
+ 
+ /*
+@@ -3780,7 +3774,7 @@ static void reweight_eevdf(struct sched_entity *se, u64 avruntime,
+ 	 *	   = V  - vl'
+ 	 */
+ 	if (avruntime != se->vruntime) {
+-		vlag = entity_lag(avruntime, se);
++		vlag = (s64)(avruntime - se->vruntime);
+ 		vlag = div_s64(vlag * old_weight, weight);
+ 		se->vruntime = avruntime - vlag;
+ 	}
