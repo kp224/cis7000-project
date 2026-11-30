@@ -1,0 +1,34 @@
+From 05267feedf82b99627c331c0ab591fe3c7c608be Mon Sep 17 00:00:00 2001
+From: Kasra Panahi <kasrapanahi2@gmail.com>
+Date: Sun, 29 Nov 2026 23:36:33 -0500
+Subject: [PATCH] Revert "sched: Fix sched_delayed vs cfs_bandwidth"
+
+Reverts upstream 9b5ce1a37e904fac32d560668134965f4e937f6c.
+Remove delayed-dequeue completion from unthrottle_cfs_rq and restore
+its on-rq check ahead of the later fair delayed-dequeue reversals.
+Conflicts fixed by hand: None.
+---
+ kernel/sched/fair.c | 9 +++------
+ 1 file changed, 3 insertions(+), 6 deletions(-)
+
+diff --git a/kernel/sched/fair.c b/kernel/sched/fair.c
+index ad3a34d03ac..16556a97a3f 100644
+--- a/kernel/sched/fair.c
++++ b/kernel/sched/fair.c
+@@ -6058,13 +6058,10 @@ void unthrottle_cfs_rq(struct cfs_rq *cfs_rq)
+ 	for_each_sched_entity(se) {
+ 		struct cfs_rq *qcfs_rq = cfs_rq_of(se);
+ 
+-		/* Handle any unfinished DELAY_DEQUEUE business first. */
+-		if (se->sched_delayed) {
+-			int flags = DEQUEUE_SLEEP | DEQUEUE_DELAYED;
+-
+-			dequeue_entity(qcfs_rq, se, flags);
+-		} else if (se->on_rq)
++		if (se->on_rq) {
++			SCHED_WARN_ON(se->sched_delayed);
+ 			break;
++		}
+ 		enqueue_entity(qcfs_rq, se, ENQUEUE_WAKEUP);
+ 
+ 		if (cfs_rq_is_idle(group_cfs_rq(se)))
