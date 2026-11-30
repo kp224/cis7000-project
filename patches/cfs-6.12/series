@@ -30,3 +30,4 @@
 0030-revert-eevdf-reweight-adjustment.patch
 0031-revert-pick-next-entity-curr-argument.patch
 0032-restore-sched-child-runs-first.patch
+0033-eevdf-heap-followup.patch
