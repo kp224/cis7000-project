@@ -125,7 +125,10 @@ timeout 3600 qemu-system-x86_64 -machine q35 -cpu max -smp 4 -m 2048 \
     -nographic -no-reboot > /results/console.log 2>&1 || true
 '
 
-log="$results/console.log"
+raw_log="$results/console.log"
+log="$results/console.normalized.log"
+# Serial-console output uses CRLF. Preserve the raw capture and normalize checks.
+LC_ALL=C tr -d '\r' < "$raw_log" > "$log"
 status=0
 grep -q '^== end' "$log" || { echo "Guest did not finish; see $log"; status=1; }
 grep -q '^== smoke_exit 0' "$log" || { echo "Smoke checks failed"; status=1; }
@@ -138,7 +141,12 @@ if grep -nE 'WARNING:|BUG:|Oops|possible circular|inconsistent lock state|possib
     echo "Kernel warnings found"; status=1
 fi
 for t in latency_ns min_granularity_ns wakeup_granularity_ns; do
-    grep -qx "$t" "$log" && echo "tunable present: $t" || echo "tunable absent: $t"
+    if grep -qx "$t" "$log"; then
+        echo "tunable present: $t"
+    else
+        echo "tunable absent: $t"
+        [[ $variant != cfs ]] || status=1
+    fi
 done
 echo "Log: $log"
 [[ $status -eq 0 ]] && echo "PASS: $variant debug boot" || echo "FAIL: $variant debug boot"
