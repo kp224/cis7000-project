@@ -1,0 +1,110 @@
+From 998401646dd536e54684ebf6ecbcce4addc986a7 Mon Sep 17 00:00:00 2001
+From: Kasra Panahi <kasrapanahi2@gmail.com>
+Date: Mon, 30 Nov 2026 11:27:19 -0500
+Subject: [PATCH] Revert "sched/debug: Rename sysctl_sched_min_granularity to
+ sysctl_sched_base_slice"
+
+Reverts upstream e4ec3318a17f5dcf11bc23b2d2c1da4c1c5bb507.
+Restore the CFS minimum-granularity tunable name and debugfs entry.
+Conflicts fixed by hand: None.
+Plain-revert check: identical.
+---
+ kernel/sched/core.c  |  2 +-
+ kernel/sched/debug.c |  4 ++--
+ kernel/sched/fair.c  | 12 ++++++------
+ kernel/sched/sched.h |  2 +-
+ 4 files changed, 10 insertions(+), 10 deletions(-)
+
+diff --git a/kernel/sched/core.c b/kernel/sched/core.c
+index 48cff29ea82..9fbe5954399 100644
+--- a/kernel/sched/core.c
++++ b/kernel/sched/core.c
+@@ -4437,7 +4437,7 @@ static void __sched_fork(unsigned long clone_flags, struct task_struct *p)
+ 	p->se.nr_migrations		= 0;
+ 	p->se.vruntime			= 0;
+ 	p->se.vlag			= 0;
+-	p->se.slice			= sysctl_sched_base_slice;
++	p->se.slice			= sysctl_sched_min_granularity;
+ 	INIT_LIST_HEAD(&p->se.group_node);
+ 
+ 	/* A delayed task cannot be in clone(). */
+diff --git a/kernel/sched/debug.c b/kernel/sched/debug.c
+index b02c371d352..21d29704825 100644
+--- a/kernel/sched/debug.c
++++ b/kernel/sched/debug.c
+@@ -504,7 +504,7 @@ static __init int sched_init_debug(void)
+ 	debugfs_create_file("preempt", 0644, debugfs_sched, NULL, &sched_dynamic_fops);
+ #endif
+ 
+-	debugfs_create_u32("base_slice_ns", 0644, debugfs_sched, &sysctl_sched_base_slice);
++	debugfs_create_u32("min_granularity_ns", 0644, debugfs_sched, &sysctl_sched_min_granularity);
+ 
+ 	debugfs_create_u32("latency_warn_ms", 0644, debugfs_sched, &sysctl_resched_latency_warn_ms);
+ 	debugfs_create_u32("latency_warn_once", 0644, debugfs_sched, &sysctl_resched_latency_warn_once);
+@@ -1022,7 +1022,7 @@ static void sched_debug_header(struct seq_file *m)
+ 	SEQ_printf(m, "  .%-40s: %Ld\n", #x, (long long)(x))
+ #define PN(x) \
+ 	SEQ_printf(m, "  .%-40s: %Ld.%06ld\n", #x, SPLIT_NS(x))
+-	PN(sysctl_sched_base_slice);
++	PN(sysctl_sched_min_granularity);
+ 	P(sysctl_sched_child_runs_first);
+ 	P(sysctl_sched_features);
+ #undef PN
+diff --git a/kernel/sched/fair.c b/kernel/sched/fair.c
+index 24f8ba1b5ab..0a9b3db6609 100644
+--- a/kernel/sched/fair.c
++++ b/kernel/sched/fair.c
+@@ -73,8 +73,8 @@ unsigned int sysctl_sched_tunable_scaling = SCHED_TUNABLESCALING_LOG;
+  *
+  * (default: 0.75 msec * (1 + ilog(ncpus)), units: nanoseconds)
+  */
+-unsigned int sysctl_sched_base_slice			= 750000ULL;
+-static unsigned int normalized_sysctl_sched_base_slice	= 750000ULL;
++unsigned int sysctl_sched_min_granularity			= 750000ULL;
++static unsigned int normalized_sysctl_sched_min_granularity	= 750000ULL;
+ 
+ /*
+  * After fork, child runs first. If set to 0 (default) then
+@@ -228,7 +228,7 @@ static void update_sysctl(void)
+ 
+ #define SET_SYSCTL(name) \
+ 	(sysctl_##name = (factor) * normalized_sysctl_##name)
+-	SET_SYSCTL(sched_base_slice);
++	SET_SYSCTL(sched_min_granularity);
+ #undef SET_SYSCTL
+ }
+ 
+@@ -934,7 +934,7 @@ int sched_update_scaling(void)
+ 
+ #define WRT_SYSCTL(name) \
+ 	(normalized_sysctl_##name = sysctl_##name / (factor))
+-	WRT_SYSCTL(sched_base_slice);
++	WRT_SYSCTL(sched_min_granularity);
+ #undef WRT_SYSCTL
+ 
+ 	return 0;
+@@ -956,9 +956,9 @@ static void update_deadline(struct cfs_rq *cfs_rq, struct sched_entity *se)
+ 	/*
+ 	 * For EEVDF the virtual time slope is determined by w_i (iow.
+ 	 * nice) while the request time r_i is determined by
+-	 * sysctl_sched_base_slice.
++	 * sysctl_sched_min_granularity.
+ 	 */
+-	se->slice = sysctl_sched_base_slice;
++	se->slice = sysctl_sched_min_granularity;
+ 
+ 	/*
+ 	 * EEVDF: vd_i = ve_i + r_i / w_i
+diff --git a/kernel/sched/sched.h b/kernel/sched/sched.h
+index 252f302e1b9..6c173375154 100644
+--- a/kernel/sched/sched.h
++++ b/kernel/sched/sched.h
+@@ -2800,7 +2800,7 @@ extern void wakeup_preempt(struct rq *rq, struct task_struct *p, int flags);
+ extern const_debug unsigned int sysctl_sched_nr_migrate;
+ extern const_debug unsigned int sysctl_sched_migration_cost;
+ 
+-extern unsigned int sysctl_sched_base_slice;
++extern unsigned int sysctl_sched_min_granularity;
+ 
+ #ifdef CONFIG_SCHED_DEBUG
+ extern int sysctl_resched_latency_warn_ms;
