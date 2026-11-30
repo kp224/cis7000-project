@@ -1,0 +1,70 @@
+From 5adfbb4fb881354454c51d999314cb8e313b5327 Mon Sep 17 00:00:00 2001
+From: Kasra Panahi <kasrapanahi2@gmail.com>
+Date: Mon, 30 Nov 2026 00:07:04 -0500
+Subject: [PATCH] Revert "sched/fair: Prepare pick_next_task() for delayed
+ dequeue"
+
+Reverts upstream f12e148892ede8d9ee82bcd3e469e6d01fc077ac.
+Remove delayed dequeue from pick_next_entity and its retry path while
+preserving the later pick_task_fair and fair deadline server structure.
+Conflicts fixed by hand: None.
+Plain-revert check: identical.
+---
+ kernel/sched/fair.c | 23 ++++-------------------
+ 1 file changed, 4 insertions(+), 19 deletions(-)
+
+diff --git a/kernel/sched/fair.c b/kernel/sched/fair.c
+index e4700a56825..add0bbf7242 100644
+--- a/kernel/sched/fair.c
++++ b/kernel/sched/fair.c
+@@ -5482,8 +5482,6 @@ set_next_entity(struct cfs_rq *cfs_rq, struct sched_entity *se)
+ 	se->prev_sum_exec_runtime = se->sum_exec_runtime;
+ }
+ 
+-static int dequeue_entities(struct rq *rq, struct sched_entity *se, int flags);
+-
+ /*
+  * Pick the next process, keeping these things in mind, in this order:
+  * 1) keep things fair between processes/task groups
+@@ -5492,27 +5490,16 @@ static int dequeue_entities(struct rq *rq, struct sched_entity *se, int flags);
+  * 4) do not run the "skip" process, if something else is available
+  */
+ static struct sched_entity *
+-pick_next_entity(struct rq *rq, struct cfs_rq *cfs_rq)
++pick_next_entity(struct cfs_rq *cfs_rq)
+ {
+ 	/*
+ 	 * Enabling NEXT_BUDDY will affect latency but not fairness.
+ 	 */
+ 	if (sched_feat(NEXT_BUDDY) &&
+-	    cfs_rq->next && entity_eligible(cfs_rq, cfs_rq->next)) {
+-		/* ->next will never be delayed */
+-		SCHED_WARN_ON(cfs_rq->next->sched_delayed);
++	    cfs_rq->next && entity_eligible(cfs_rq, cfs_rq->next))
+ 		return cfs_rq->next;
+-	}
+-
+-	struct sched_entity *se = pick_eevdf(cfs_rq);
+-	if (se->sched_delayed) {
+-		dequeue_entities(rq, se, DEQUEUE_SLEEP | DEQUEUE_DELAYED);
+-		SCHED_WARN_ON(se->sched_delayed);
+-		SCHED_WARN_ON(se->on_rq);
+ 
+-		return NULL;
+-	}
+-	return se;
++	return pick_eevdf(cfs_rq);
+ }
+ 
+ static bool check_cfs_rq_runtime(struct cfs_rq *cfs_rq);
+@@ -8628,9 +8615,7 @@ again:
+ 		if (unlikely(check_cfs_rq_runtime(cfs_rq)))
+ 			goto again;
+ 
+-		se = pick_next_entity(rq, cfs_rq);
+-		if (!se)
+-			goto again;
++		se = pick_next_entity(cfs_rq);
+ 		cfs_rq = group_cfs_rq(se);
+ 	} while (cfs_rq);
+ 
