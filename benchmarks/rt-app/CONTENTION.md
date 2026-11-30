@@ -1,70 +1,77 @@
-# rt-app with competing workers
+# rt-app workload and measurement protocol
 
-Keep the basic periodic task: about 1 ms of fixed work every 10 ms for
-1,000 periods. Add 1, 2, 4, or 8 busy rt-app threads. All threads use CPU 2,
-SCHED_OTHER and nice 0 in one process. Reuse the same numeric calibration.
+Use the [autonomous node runner](NODE-RUNNER.md) to collect new datasets on one
+m510. `sweep.py` defines workloads and validates raw logs; `protocol.py` defines
+repeat ordering, comparison identity, plan validation, and admission timing.
 
-Generate a config from the project root:
+## Matrix
 
-```sh
-python3 benchmarks/rt-app/contention_config.py 4 --calibration 19
-```
+All measured threads use CPU 2, `SCHED_OTHER`, and nice 0. The periodic thread
+starts after 500 ms to allow busy competitors to start. Competitors run finite
+amounts of fixed work without sleeping.
 
-The periodic task starts after 100 ms so the competitors can start first.
-Busy workers have no sleeps. They do enough finite work to outlast the
-periodic task, then exit normally. This avoids rt-app's timed cancellation,
-which can lose buffered logs. Analysis must verify coverage and row counts.
+| Family | Work / period, in microseconds |
+| --- | --- |
+| Work sweep | Work = 100, 250, 500, 1000, 2000, 4000, 6000, 8000; period = 10000 |
+| Period sweep | Work = 1000; period = 2000, 5000, 10000, 20000, 50000, 100000 |
+| Timescale sweep | 100/1000, 200/2000, 500/5000, 1000/10000, 2000/20000, 5000/50000, 10000/100000 |
 
-Measure completion latency as `c_period - slack`; negative slack means a
-missed 10 ms deadline. Let late jobs finish instead of hiding them at a cutoff.
+Overlaps are deduplicated into 19 work/period pairs. Each is tested with 0, 1,
+2, 4, 8, and 16 competitors. Five repeats on both kernels produce 1,140
+measured runs. Use a fresh calibration from the selected node, fixed across
+both kernels. Work durations represent calibrated computation, not guaranteed
+elapsed CPU time.
 
-Measure background throughput in completed fixed-work chunks per second,
-using only chunks wholly inside the periodic task's observed interval
-(first phase start through last phase end). This interval can exceed 10 s.
-Exclude the background-only tail and partially overlapping chunks.
-
-Use three repeats per load for this exploratory matrix. Final results need
-at least five repeats and alternating kernel order, as stated in the proposal.
-
-After setting up rt-app, run the matrix on each kernel:
+Preview the matrix and its estimated duration:
 
 ```sh
-python3 benchmarks/rt-app/run_contention.py results/rt-app-contention --calibration 19
+python3 benchmarks/rt-app/sweep.py --repeats 5 \
+  --calibration "${CALIBRATION:?Set the fresh numeric calibration}"
 ```
 
-Each kernel gets its own directory; existing data is never overwritten.
-The runner checks worker settings and records commands' output and metadata.
+Each measured run has at least 30 seconds of nominal periods and at least
+1,000 activations. A separate warmup has at least one second and 100
+activations. Absolute timers preserve scheduled releases when jobs become
+late. Finite background work is sized to outlast the foreground, including
+under overload; validation must establish actual coverage from the logs.
+The finite budget includes the initial delay and an eightfold margin because
+fixed work can finish faster after frequency rises under sustained load. Extra
+background work after the foreground ends is excluded from throughput metrics;
+its time still counts toward admission and watchdog budgets.
 
-After both matrices finish, validate and summarize the saved data:
+## Ordering and environment
 
-```sh
-python3 benchmarks/rt-app/analyze_contention.py results/rt-app-contention
-```
+Kernel order reverses each repeat: EEVDF/CFS, then CFS/EEVDF, and so on. The
+same seeded case order is used within each pair. The runner controls reboots
+on the node, saves progress to disk, and resumes after CloudLab startup.
 
-The summary keeps per-run metrics and shows their median/min/max. It rejects
-missing samples, mismatched settings, or competitors that finish too early.
+The controller runs on CPU 0. CPU 2's SMT sibling is offlined after each boot.
+The node identity, benchmark source, rt-app binary, normalized kernel config,
+calibration, and recorded CPU settings must match. Frequency settings are
+recorded and compared; constant clock frequency is not guaranteed by this
+runner. Avoid unrelated work during measurements. Downloads through the
+provided helper wait for gaps between measurements.
 
-With Matplotlib installed locally, create the PNG and SVG graphs:
+## Metrics and validation
 
-```sh
-python3 benchmarks/rt-app/plot_contention.py results/rt-app-contention
-```
+- Completion latency per job is `c_period - slack`; negative slack is a missed
+  deadline. Late jobs finish and remain in the dataset.
+- Summaries include per-run latency percentiles, maximum latency, deadline
+  misses, and time-binned latency. Preserve per-run variation when comparing
+  schedulers; individual jobs within a run are not independent repeats.
+- Background throughput counts complete work chunks wholly inside the
+  foreground's actual observed interval. Exclude the background-only tail and
+  partly overlapping chunks. Every competitor must cover the whole interval.
+- Reject missing, truncated, reordered, or wrong-configuration logs, incorrect
+  scheduling groups or affinity, changed kernel logs, and kernel taint.
+- Run scheduler smoke checks after every boot. Diagnostic tracing is separate
+  from performance collection.
 
-Graph bars show the observed run range, not a confidence interval.
+Raw logs, metadata, boot checks, checksums, and frozen source stay under the
+node's `results/DATASET/`. Download completed runs with `fetch_results.py` into
+the laptop's Git-ignored `results/`. The saved harness validates downloaded
+runs in isolated Python, independently of changes to the local source.
 
-For a five-repeat check at only 4 and 8 workers, use a fresh output directory:
-
-```sh
-python3 benchmarks/rt-app/run_contention.py results/rt-app-repeat --calibration 19 --workers 4 8 --repeats 5
-```
-
-Run that command first on CFS, then on EEVDF to reverse the original order.
-Analyze with `--workers 4 8 --repeats 5`; plot with `--kernel-order cfs-first`.
-This reverses the two kernel blocks; individual runs still are not alternated.
-Use `--machine NAME` when plotting to identify the tested machine.
-
-Run the analyzer regression tests locally; no CloudLab node is needed:
-
-```sh
-python3 -B -m unittest discover -s benchmarks/rt-app -p 'test_*.py'
-```
+The [historical source archive](../../archive/README.md) holds the retired
+controllers, pilot analysis, hypothesis plans, and ablations. Their old
+performance conclusions are excluded from the fresh baseline.

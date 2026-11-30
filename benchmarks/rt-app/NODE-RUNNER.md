@@ -1,0 +1,190 @@
+# Autonomous experiments on one m510
+
+The m510 runs the sweep and keeps all measurements on its own disk. A system
+service restarts the controller after each planned kernel reboot. The laptop
+is only used to set up the run, inspect it, and download completed measurements.
+It can be disconnected or asleep during collection.
+
+This workflow covers the rt-app sweep and scheduler smoke checks. Historical
+controllers, hypotheses, and ablations are in the [source archive](../../archive/README.md).
+schbench and hackbench are not yet implemented in this repository's sweep.
+Optional [scheduler traces](TRACING.md) run as separate diagnostic tasks on
+both kernels, using the same autonomous controller and download workflow.
+
+## Prepare and start on the m510
+
+Use one allocation with both test kernels installed. Before initialization,
+boot either `6.6.0-cis7000-eevdf` or `6.6.0-cis7000-cfs`. The controller uses
+the existing one-boot GRUB entries and leaves the Ubuntu recovery default
+unchanged. Rebooting preserves the disk; reimaging or ending the allocation
+does not. See [CloudLab storage](https://docs.cloudlab.us/advanced-storage.html).
+
+Deploy the current repository into a fresh checkout for a new dataset, then
+install/build the kernels and pinned rt-app,
+then obtain a **fresh numeric rt-app calibration on CPU 2** using the same
+CPU/frequency settings intended for the sweep. Do not reuse the historical
+value of 19. Leave CPU 2's SMT sibling offline when calibrating, as it will be
+during collection. Keep benchmark source and settings unchanged after
+initialization. Unrelated Git commits are allowed; the harness hash, rather
+than the repository commit ID, protects measurement identity.
+
+The repository cleanup changed the harness hash. Existing datasets retain
+their original frozen harnesses, and the previously commissioned CloudLab
+deployment remains intact. Use the cleaned source for a fresh dataset; do not
+overwrite source in an existing run's checkout or its saved `harness/`.
+
+From the repository root **on the m510**, set `ALLOCATION_EXPIRATION` to the
+actual CloudLab expiration (including its timezone offset) and `CALIBRATION`
+to the freshly measured integer. Initialize a new, unused dataset:
+
+```sh
+python3 -B benchmarks/rt-app/node_sweep.py init rt-app-m510-fresh-01 \
+  --deadline "${ALLOCATION_EXPIRATION:?Set the actual expiration with timezone}" \
+  --calibration "${CALIBRATION:?Set the fresh numeric calibration}" \
+  --repeats 5
+
+python3 -B benchmarks/rt-app/node_sweep.py install-service rt-app-m510-fresh-01
+sudo systemctl start cis7000-sweep.service
+```
+
+Run these commands as the normal CloudLab user, with working passwordless
+`sudo -n`. The service runs as that same user. It needs Python 3, systemd,
+`taskset`, `flock`, rsync, and the installed GRUB entries. The service waits for
+CloudLab's `testbed.service` to finish configuring the hostname, mounts, and
+node before validating machine identity or starting measurements. The runner checks
+the hostname and clock after a planned reboot as well: CloudLab's transient
+DHCP hostname can settle after its startup service exits. The runner waits up
+to three minutes while requiring the stable machine ID/CPU/hardware identity to match.
+If the image falls back to `localhost`, the runner restores the recorded
+allocation hostname only after matching the hardware UUID; other unexpected
+hostnames remain failures. Wall-clock time must be past the saved reboot
+request before measurements continue. The reported NTP synchronization flag is
+recorded separately because CloudLab may set time outside systemd's NTP service.
+The installer checks
+the unit with `systemd-analyze verify`, enables it for subsequent boots, and
+does not start it until the final command above.
+
+For the first live commissioning run, use a separate dataset name and add
+`--case-ids work-1000_period-10000_workers-0 --repeats 1` to initialization.
+That small sweep must verify both kernels and the reboot transition before
+starting the full matrix. The full default is 1,140 measured runs, plus
+warmups; it may need a long allocation. A short allocation produces a clearly
+labeled partial dataset, never a completed summary.
+
+## What the controller does
+
+- Saves its plan, frozen source, raw logs, checksums, per-boot smoke results,
+  and progress under the node's `results/DATASET/` directory.
+- Runs both schedulers on the same machine; reverses kernel order each repeat
+  and keeps the same seeded case order within each pair.
+- Holds the benchmark lock across the suite. Uses CPU 0 for the controller
+  and CPU 2 for measured threads, with CPU 2's SMT sibling offline.
+- Runs smoke checks after each boot and checks machine identity, kernel,
+  source, rt-app binary, normalized kernel configuration, and CPU settings.
+- Flushes completed results to disk before publishing them for download.
+- Records the intended kernel and old boot ID before a reboot. On startup,
+  verifies both the new boot ID and expected kernel before continuing.
+- Stops on a failed boot, invalid data, interrupted attempt, or changed
+  settings. Keeps partial logs and never silently reruns or overwrites them.
+- Checks available disk space before starting another case. The default free
+  reserve is 2 GiB, plus estimated log buffers for the upcoming case.
+- Keeps diagnostic traces out of performance summaries; `traces.json` records
+  their separately validated scheduler measurements.
+- Stops admitting work before the allocation expires. By default the cutoff
+  is **60 minutes before expiration**, with additional conservative time for
+  the next case/reboot. Override with `--download-margin-minutes` at init.
+
+The cutoff is time to download, not a backup or an allocation extension.
+Retrieve results before CloudLab reclaims the node. The runner does not extend
+or terminate allocations and never deletes old measurements to free space.
+Frequency interfaces are recorded and compared; this runner does not itself
+guarantee fixed clock frequency or a scientifically validated new baseline.
+
+`systemd` keeps the process independent of SSH and starts it after boot.
+See the upstream [service documentation](https://www.freedesktop.org/software/systemd/man/latest/systemd.service.html).
+Completed, failed, and paused datasets stay stopped on later service starts.
+After a failure, inspect the saved evidence before creating a replacement run.
+An interrupted run requires attention rather than automatic retries.
+
+Disk-space and expiration pauses have an explicit recovery path. After freeing
+space, recheck the pending case and continue with:
+
+```sh
+python3 -B benchmarks/rt-app/node_sweep.py resume rt-app-m510-fresh-01
+sudo systemctl start cis7000-sweep.service
+```
+
+If CloudLab has extended the allocation, pass its actual new expiration to
+`resume --deadline "OFFSET_QUALIFIED_EXPIRATION"`. This command does not request
+an extension itself. It checks time and disk space before clearing the pause.
+Updated allocation windows are recorded separately in `allocation.json`, so
+the original plan and already downloaded results remain unchanged. Failed or
+interrupted attempts cannot be resumed with this command.
+
+## Inspect or stop
+
+On the node:
+
+```sh
+python3 -B benchmarks/rt-app/node_sweep.py status rt-app-m510-fresh-01
+systemctl status cis7000-sweep.service
+journalctl -u cis7000-sweep.service -n 60 --no-pager
+```
+
+To stop collection and prevent startup on subsequent boots:
+
+```sh
+sudo systemctl disable --now cis7000-sweep.service
+```
+
+Stopping during a measurement preserves an incomplete attempt, which will be
+rejected if restarted. To install a different initialized dataset, first stop
+and disable the previous service, remove only its unit file, and reload systemd:
+
+```sh
+sudo rm /etc/systemd/system/cis7000-sweep.service
+sudo systemctl daemon-reload
+```
+
+Then run `install-service NEW_DATASET` and start the service. Keep the old
+dataset directory for analysis; nothing in this procedure deletes it.
+
+## Download whenever the laptop reconnects
+
+From the repository root **on the laptop**, use the hostname from the current
+allocation (replace `msXXXX`):
+
+```sh
+python3 -B benchmarks/rt-app/fetch_results.py \
+  kp224@msXXXX.utah.cloudlab.us rt-app-m510-fresh-01
+```
+
+The default remote checkout is `/users/kp224/cis7000-project`; use
+`--remote-root` if it differs. The default local destination is this checkout's
+`results/rt-app-m510-fresh-01/`, which is Git-ignored. No SanDisk is needed.
+Establish the node's SSH host key through the usual trusted connection first;
+the downloader never disables host-key verification.
+
+The command snapshots the node's index of completed runs, downloads only
+missing completed runs and their boot checks, and verifies raw-data checksums,
+plan identity, and recomputed metrics. Validation runs from the hash-verified
+frozen harness in an isolated Python process, so later edits to the laptop's
+analysis code do not change the checks. It copies that harness for later
+analysis. Unfinished trials stay on the node. Interrupted downloads remain in
+staging and are verified before appearing at their final paths.
+
+Transfers take a lock shared with the controller and run on CPU 0, so bulk
+copying waits until between measurements. The controller does not require a
+downloader to be connected. A transfer may time out if a long measurement or
+reboot is in progress; rerun the same download command later. Disconnecting
+during a transfer leaves completed node results intact.
+
+Run the download command again to retrieve newer results. It writes
+`summary.partial.json` until all planned runs are verified locally, then
+`summary.json`. `remote-progress.json` records the node's latest reported
+status and may be ahead of the downloaded snapshot. Put new analysis outputs
+at the dataset root or in a separate analysis directory; keep checksummed run
+directories unchanged.
+
+All measurements from before the fresh restart remain untrusted and are not
+imported or resumed by this workflow.
