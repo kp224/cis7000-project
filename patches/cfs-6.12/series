@@ -22,3 +22,4 @@
 0022-revert-new-task-enqueue-placement.patch
 0023-revert-reweight-vlag-bounds.patch
 0024-revert-reweight-entity-avruntime.patch
+0025-revert-always-update-v-on-reweight.patch
