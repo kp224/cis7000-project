@@ -1,4 +1,6 @@
 """Shared sweep ordering, measurement identity, validation, and admission timing."""
+from kernel_series import SERIES, kernel_release, kernels, grub_entry
+
 import json
 from pathlib import Path
 import random
@@ -74,7 +76,7 @@ def verify_planned_copy(directory, plan, variant, repeat, case):
     context = json.loads((directory / 'context.json').read_text())
     if complete.get('kind', 'performance') != 'performance' or context.get('kind', 'performance') != 'performance':
         raise PlanMismatch('Diagnostic artifacts cannot be used as performance measurements')
-    common = dict(kernel='6.6.0-cis7000-' + variant, variant=variant,
+    common = dict(kernel=kernel_release(plan.get('series', '6.6'), variant), variant=variant,
                   hostname=plan['hostname'], harness_sha256=plan['harness_sha256'])
     expected = [('context.json', common)]
     for name, warmup in (('warmup', True), ('measured', False)):

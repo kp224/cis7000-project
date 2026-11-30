@@ -1,5 +1,7 @@
 #!/usr/bin/env python3
 """Run one separate, traced rt-app diagnostic and preserve all failure evidence."""
+from kernel_series import SERIES, kernel_release, kernels, grub_entry
+
 import argparse
 from contextlib import contextmanager
 import math
@@ -102,9 +104,10 @@ def run(args, out):
     before = None
     try:
         common = context()
+        common['series'] = getattr(args, 'series', '6.6')
         if getattr(args, 'experiment', 'sweep') != 'sweep':
             common['experiment'] = args.experiment
-        require(common['variant'] == args.variant and common['hostname'] == args.hostname,
+        require(common['kernel'] == kernel_release(getattr(args, 'series', '6.6'), args.variant) and common['hostname'] == args.hostname,
                 'Wrong kernel or allocated node')
         require(common['harness_sha256'] == args.code_hash, 'Harness changed since plan creation')
         tools = load_tools(ROOT, args.tool_manifest)
@@ -175,6 +178,7 @@ def main():
     parser.add_argument('output', type=Path)
     parser.add_argument('--case', required=True)
     parser.add_argument('--experiment', choices=('sweep', 'experiment1'), default='sweep')
+    parser.add_argument('--series', choices=SERIES, default='6.6')
     parser.add_argument('--variant', required=True, choices=('cfs', 'eevdf'))
     parser.add_argument('--calibration', type=int, required=True)
     parser.add_argument('--code-hash', required=True)
