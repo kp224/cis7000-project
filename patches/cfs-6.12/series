@@ -21,3 +21,4 @@
 0021-restore-cfs-rq-debug-counters.patch
 0022-revert-new-task-enqueue-placement.patch
 0023-revert-reweight-vlag-bounds.patch
+0024-revert-reweight-entity-avruntime.patch
