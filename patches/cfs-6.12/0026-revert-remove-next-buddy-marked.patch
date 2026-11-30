@@ -1,0 +1,34 @@
+From c97e623b171e8ec1a47c331baa0294ae13bd5297 Mon Sep 17 00:00:00 2001
+From: Kasra Panahi <kasrapanahi2@gmail.com>
+Date: Mon, 30 Nov 2026 00:33:43 -0500
+Subject: [PATCH] Revert "sched/fair: Remove unused 'next_buddy_marked' local
+ variable in check_preempt_wakeup_fair()"
+
+Reverts upstream fbb66ce0b1d670c72def736a13ac9176b860df4e.
+Restore next_buddy_marked for the later reversal of 5e963f2bd465.
+Conflicts fixed by hand: None.
+Plain-revert check: identical.
+---
+ kernel/sched/fair.c | 2 ++
+ 1 file changed, 2 insertions(+)
+
+diff --git a/kernel/sched/fair.c b/kernel/sched/fair.c
+index a50ac045d2d..6df44fd123f 100644
+--- a/kernel/sched/fair.c
++++ b/kernel/sched/fair.c
+@@ -8509,6 +8509,7 @@ static void check_preempt_wakeup_fair(struct rq *rq, struct task_struct *p, int
+ 	struct task_struct *curr = rq->curr;
+ 	struct sched_entity *se = &curr->se, *pse = &p->se;
+ 	struct cfs_rq *cfs_rq = task_cfs_rq(curr);
++	int next_buddy_marked = 0;
+ 	int cse_is_idle, pse_is_idle;
+ 
+ 	if (unlikely(se == pse))
+@@ -8525,6 +8526,7 @@ static void check_preempt_wakeup_fair(struct rq *rq, struct task_struct *p, int
+ 
+ 	if (sched_feat(NEXT_BUDDY) && !(wake_flags & WF_FORK)) {
+ 		set_next_buddy(pse);
++		next_buddy_marked = 1;
+ 	}
+ 
+ 	/*
