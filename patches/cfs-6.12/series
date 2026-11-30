@@ -31,3 +31,4 @@
 0031-revert-pick-next-entity-curr-argument.patch
 0032-restore-sched-child-runs-first.patch
 0033-eevdf-heap-followup.patch
+0034-revert-eevdf-picker-fix.patch
