@@ -1,0 +1,146 @@
+From 1e47ed16de98234f598b2e8f5daa0091ec740d72 Mon Sep 17 00:00:00 2001
+From: Kasra Panahi <kasrapanahi2@gmail.com>
+Date: Mon, 30 Nov 2026 11:31:01 -0500
+Subject: [PATCH] Revert "sched/fair: Commit to EEVDF" (part 1 of 4: tunables)
+
+Reverts upstream 5e963f2bd4654a202a8a05aa3a86cb0300b10e6c, part 1 of 4.
+Split the large reversal into commits reviewable in a few minutes.
+Restore latency, idle minimum granularity and wakeup granularity definitions,
+debugfs reporting and normalized scaling. These policy knobs become effective
+as their CFS consumers return in subsequent parts.
+
+Defer sched_nr_latency and period/slice/tick policy to part 2; buddy state,
+selection and yield to part 3; wakeup preemption to part 4. Keep the count
+with its consumers so !SMP builds need no temporary unused annotation.
+
+Conflicts fixed by hand: fair.c/check_preempt_wakeup_fair conflicts in the
+full inverse; defer that entire hunk and retain the current implementation.
+The retained tunable hunks apply directly; preserve the 6.12 SMP/debug
+scaling guards and all sched_ext, DL server and accounting hooks.
+
+Plain-revert check: differs/conflicts in kernel/sched/fair.c; policy hunks
+and features.h/buddy fields are deliberately deferred, not adaptations.
+---
+ kernel/sched/debug.c |  6 ++++++
+ kernel/sched/fair.c  | 40 ++++++++++++++++++++++++++++++++++++++++
+ kernel/sched/sched.h |  3 +++
+ 3 files changed, 49 insertions(+)
+
+diff --git a/kernel/sched/debug.c b/kernel/sched/debug.c
+index 21d29704825..5411e85ac47 100644
+--- a/kernel/sched/debug.c
++++ b/kernel/sched/debug.c
+@@ -504,7 +504,10 @@ static __init int sched_init_debug(void)
+ 	debugfs_create_file("preempt", 0644, debugfs_sched, NULL, &sched_dynamic_fops);
+ #endif
+ 
++	debugfs_create_u32("latency_ns", 0644, debugfs_sched, &sysctl_sched_latency);
+ 	debugfs_create_u32("min_granularity_ns", 0644, debugfs_sched, &sysctl_sched_min_granularity);
++	debugfs_create_u32("idle_min_granularity_ns", 0644, debugfs_sched, &sysctl_sched_idle_min_granularity);
++	debugfs_create_u32("wakeup_granularity_ns", 0644, debugfs_sched, &sysctl_sched_wakeup_granularity);
+ 
+ 	debugfs_create_u32("latency_warn_ms", 0644, debugfs_sched, &sysctl_resched_latency_warn_ms);
+ 	debugfs_create_u32("latency_warn_once", 0644, debugfs_sched, &sysctl_resched_latency_warn_once);
+@@ -1022,7 +1025,10 @@ static void sched_debug_header(struct seq_file *m)
+ 	SEQ_printf(m, "  .%-40s: %Ld\n", #x, (long long)(x))
+ #define PN(x) \
+ 	SEQ_printf(m, "  .%-40s: %Ld.%06ld\n", #x, SPLIT_NS(x))
++	PN(sysctl_sched_latency);
+ 	PN(sysctl_sched_min_granularity);
++	PN(sysctl_sched_idle_min_granularity);
++	PN(sysctl_sched_wakeup_granularity);
+ 	P(sysctl_sched_child_runs_first);
+ 	P(sysctl_sched_features);
+ #undef PN
+diff --git a/kernel/sched/fair.c b/kernel/sched/fair.c
+index 0a9b3db6609..f0378d4fc50 100644
+--- a/kernel/sched/fair.c
++++ b/kernel/sched/fair.c
+@@ -55,6 +55,22 @@
+ #include "stats.h"
+ #include "autogroup.h"
+ 
++/*
++ * Targeted preemption latency for CPU-bound tasks:
++ *
++ * NOTE: this latency value is not the same as the concept of
++ * 'timeslice length' - timeslices in CFS are of variable length
++ * and have no persistent notion like in traditional, time-slice
++ * based scheduling concepts.
++ *
++ * (to see the precise effective timeslice length of your workload,
++ *  run vmstat and monitor the context-switches (cs) field)
++ *
++ * (default: 6ms * (1 + ilog(ncpus)), units: nanoseconds)
++ */
++unsigned int sysctl_sched_latency			= 6000000ULL;
++static unsigned int normalized_sysctl_sched_latency	= 6000000ULL;
++
+ /*
+  * The initial- and re-scaling of tunables is configurable
+  *
+@@ -76,12 +92,32 @@ unsigned int sysctl_sched_tunable_scaling = SCHED_TUNABLESCALING_LOG;
+ unsigned int sysctl_sched_min_granularity			= 750000ULL;
+ static unsigned int normalized_sysctl_sched_min_granularity	= 750000ULL;
+ 
++/*
++ * Minimal preemption granularity for CPU-bound SCHED_IDLE tasks.
++ * Applies only when SCHED_IDLE tasks compete with normal tasks.
++ *
++ * (default: 0.75 msec)
++ */
++unsigned int sysctl_sched_idle_min_granularity			= 750000ULL;
++
+ /*
+  * After fork, child runs first. If set to 0 (default) then
+  * parent will (try to) run first.
+  */
+ unsigned int sysctl_sched_child_runs_first __read_mostly;
+ 
++/*
++ * SCHED_OTHER wake-up granularity.
++ *
++ * This option delays the preemption effects of decoupled workloads
++ * and reduces their over-scheduling. Synchronous workloads will still
++ * have immediate wakeup/sleep latencies.
++ *
++ * (default: 1 msec * (1 + ilog(ncpus)), units: nanoseconds)
++ */
++unsigned int sysctl_sched_wakeup_granularity			= 1000000UL;
++static unsigned int normalized_sysctl_sched_wakeup_granularity	= 1000000UL;
++
+ const_debug unsigned int sysctl_sched_migration_cost	= 500000UL;
+ 
+ static int __init setup_sched_thermal_decay_shift(char *str)
+@@ -229,6 +265,8 @@ static void update_sysctl(void)
+ #define SET_SYSCTL(name) \
+ 	(sysctl_##name = (factor) * normalized_sysctl_##name)
+ 	SET_SYSCTL(sched_min_granularity);
++	SET_SYSCTL(sched_latency);
++	SET_SYSCTL(sched_wakeup_granularity);
+ #undef SET_SYSCTL
+ }
+ 
+@@ -935,6 +973,8 @@ int sched_update_scaling(void)
+ #define WRT_SYSCTL(name) \
+ 	(normalized_sysctl_##name = sysctl_##name / (factor))
+ 	WRT_SYSCTL(sched_min_granularity);
++	WRT_SYSCTL(sched_latency);
++	WRT_SYSCTL(sched_wakeup_granularity);
+ #undef WRT_SYSCTL
+ 
+ 	return 0;
+diff --git a/kernel/sched/sched.h b/kernel/sched/sched.h
+index 6c173375154..edc4f76b255 100644
+--- a/kernel/sched/sched.h
++++ b/kernel/sched/sched.h
+@@ -2803,6 +2803,9 @@ extern const_debug unsigned int sysctl_sched_migration_cost;
+ extern unsigned int sysctl_sched_min_granularity;
+ 
+ #ifdef CONFIG_SCHED_DEBUG
++extern unsigned int sysctl_sched_latency;
++extern unsigned int sysctl_sched_idle_min_granularity;
++extern unsigned int sysctl_sched_wakeup_granularity;
+ extern int sysctl_resched_latency_warn_ms;
+ extern int sysctl_resched_latency_warn_once;
+ 
