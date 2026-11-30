@@ -45,3 +45,4 @@
 0042d-cfs-wakeup-preemption.patch
 0043-cfs-migration-placement.patch
 0044-cfs-sleeper-placement.patch
+0045a-restore-cfs-selection-budgets.patch
