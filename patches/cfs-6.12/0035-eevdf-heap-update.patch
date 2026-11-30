@@ -1,0 +1,26 @@
+From 7196b7079cd2a7877330f0d3779b726c6e713c8d Mon Sep 17 00:00:00 2001
+From: Kasra Panahi <kasrapanahi2@gmail.com>
+Date: Mon, 30 Nov 2026 01:38:16 -0500
+Subject: [PATCH] Revert "sched/eevdf: Fix min_deadline heap integrity"
+
+Reverts upstream 8dafa9d0eb1a1550a0f4d462db9354161bc51e0c.
+Remove min_deadline propagation during entity reweighting as part of CFS restoration.
+Conflicts fixed by hand: None.
+
+Plain-revert check: identical.
+---
+ kernel/sched/fair.c | 1 -
+ 1 file changed, 1 deletion(-)
+
+diff --git a/kernel/sched/fair.c b/kernel/sched/fair.c
+index 5d157d2f3ca..7b8ca76f1a5 100644
+--- a/kernel/sched/fair.c
++++ b/kernel/sched/fair.c
+@@ -3716,7 +3716,6 @@ static void reweight_entity(struct cfs_rq *cfs_rq, struct sched_entity *se,
+ 		 */
+ 		deadline = div_s64(deadline * old_weight, weight);
+ 		se->deadline = se->vruntime + deadline;
+-		min_deadline_cb_propagate(&se->run_node, NULL);
+ 	}
+ 
+ #ifdef CONFIG_SMP
