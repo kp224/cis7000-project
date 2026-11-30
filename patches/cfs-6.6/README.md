@@ -49,20 +49,18 @@ building requires the full tree on a case-sensitive Linux filesystem.
 
 - All 17 patches replay cleanly onto the pinned base.
 - Replayed tree: `2519def936d64df42abe40b623249424845e5e6c`.
-- Source review found classic CFS behavior restored with unrelated 6.6
-  changes retained. Manual conflict fixes are recorded in patches 10 and 13.
-- `kernel/sched/` compiled for both variants with x86-64 GCC 12.2.0,
-  with SMP enabled and disabled. Scheduler debugging, fair task groups,
-  and CFS bandwidth control were enabled. Paired configs were identical.
-- Both full kernels built with GCC 11.4.0 and booted on a CloudLab m510
-  on 2026-10-11. Configs matched apart from their release names.
-- Both passed equal-share, nice-weight, sleep/wake, fork/exit, and migration
-  smoke checks. No new kernel log messages appeared during either run.
-- Function tracing observed `__pick_eevdf` on EEVDF and `sched_slice` on CFS.
-  Tracing was restored to `nop` afterward.
+- Manual conflict fixes are recorded in patches 10 and 13.
+- Fresh full kernels built and booted on the same CloudLab m510 on
+  2026-11-07. Configs matched apart from their release names.
+- The commissioning sweep completed four trials across three measured boots
+  with automatic kernel switching and all 15 scheduler smoke checks passing.
+- Measured trials preserved kernel logs and reported no kernel taint.
 
-Local logs and configs are in `results/local-compile/`
-and `results/cloudlab-ms0906/` (ignored). These checks establish basic
-operation; performance comparisons and broader correctness testing remain.
+Current local build records are under
+`results/m510-autonomous-setup-2026-11-07/`, and commissioning evidence is in
+`results/rt-app-commission-ms0819-v2-20261107/verification.json` (Git-ignored).
+These checks establish basic operation and reboot recovery. The final
+performance comparison still requires fresh measurements. Historical results
+and the removed local build caches are not validation evidence for that baseline.
 
 Intermediate patches leave EEVDF incomplete. Test only the full series.

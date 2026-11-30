@@ -1,5 +1,35 @@
 # Basic rt-app workload
 
+For unattended collection and kernel switching on the m510, use the
+[autonomous node runner](NODE-RUNNER.md). The node saves measurements locally;
+the laptop only downloads completed runs when connected.
+
+[Scheduler tracing](TRACING.md) is installed with rt-app on each node. Select
+separate diagnostic traces in the saved plan and view downloaded `.pftrace`
+files in Perfetto on the Mac.
+
+[Experiment 1](EXPERIMENT1.md) implements the fixed period/wakeup-delay matrix,
+1 ns timer slack, CPU idle/scheduler snapshots, and nonzero `wu_lat` reports.
+
+The active code is organized as follows:
+
+- `node_sweep.py`: node-local orchestration and the boot-enabled service.
+- `run_sweep_case.py`: one warmup and measured trial.
+- `sweep.py`: workload matrix, log format, raw-data analysis, and checksums.
+- `protocol.py`: ordering, comparison identity, and plan validation.
+- `process_utils.py`: Linux command and thread inspection helpers.
+- `artifacts.py`: dataset naming and durable JSON/checksum helpers.
+- `fetch_results.py` and `verify_download.py`: incremental downloads and
+  isolated validation with the saved harness.
+
+See the [measurement protocol](CONTENTION.md) for workload and metric details.
+
+Save all experiment outputs under `results/` at the repository root. On this
+computer, this is a local directory inside the checkout, not a symlink to the
+SanDisk. The entire directory is Git-ignored, including raw data, metadata,
+summaries, and plots. Use a fresh subdirectory for each dataset; previous
+measurements are untrusted and must not be reused in the new results.
+
 One normal-priority thread on CPU 2 runs calibrated work of about 1 ms every
 10 ms, for 1,000 periods (about 10 seconds after calibration). No background
 workers. The absolute timer keeps the schedule fixed when work runs late.

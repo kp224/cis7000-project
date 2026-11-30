@@ -10,13 +10,16 @@ The five checks cover equal CPU shares, nice weights, sleep/wake progress,
 fork/exit, and migration. Fairness checks run for 15 seconds each, with a
 10 percentage-point tolerance. They are basic checks, not benchmarks.
 
-On 2026-10-11, all five passed on the same CloudLab m510 under:
+On 2026-11-07, commissioning passed all five checks on each of three measured
+boots of the same m510, covering:
 
 - `6.6.0-cis7000-eevdf`
 - `6.6.0-cis7000-cfs`
 
-Both gave roughly 50/50 CPU shares at equal priority and 75/25 at nice 0/5.
-Neither produced new kernel log messages during the checks.
+The Git-ignored records are in
+`results/rt-app-commission-ms0819-v2-20261107/boots/`; the verification report
+is in that dataset's `verification.json`. These are setup checks, not final
+performance results. Earlier measurements are excluded from the fresh baseline.
 
 The installer preserves Ubuntu as the normal boot default. To select a
 test kernel for one reboot, use `sudo grub-reboot cis7000-eevdf` or
