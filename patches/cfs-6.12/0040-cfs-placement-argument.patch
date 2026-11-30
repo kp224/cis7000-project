@@ -1,0 +1,77 @@
+From d98ed9c40510b83b20656fec846ea5f1e9347fb1 Mon Sep 17 00:00:00 2001
+From: Kasra Panahi <kasrapanahi2@gmail.com>
+Date: Mon, 30 Nov 2026 11:23:36 -0500
+Subject: [PATCH] Revert "sched/fair: Propagate enqueue flags into
+ place_entity()"
+
+Reverts upstream d07f09a1f99cabbc86bc5c97d962eb8a466106b5.
+Restore the initial-placement argument and remove ENQUEUE_INITIAL.
+Conflicts fixed by hand: kernel/sched/sched.h enqueue flags: preserve
+later ENQUEUE_MIGRATING, ENQUEUE_DELAYED and ENQUEUE_RQ_SELECTED definitions.
+Plain-revert check: differs/conflicts in kernel/sched/sched.h; preserve later enqueue flag definitions adjacent to removed ENQUEUE_INITIAL.
+---
+ kernel/sched/fair.c  | 10 +++++-----
+ kernel/sched/sched.h |  1 -
+ 2 files changed, 5 insertions(+), 6 deletions(-)
+
+diff --git a/kernel/sched/fair.c b/kernel/sched/fair.c
+index de19e1165e2..24f8ba1b5ab 100644
+--- a/kernel/sched/fair.c
++++ b/kernel/sched/fair.c
+@@ -5061,7 +5061,7 @@ static inline void update_misfit_status(struct task_struct *p, struct rq *rq) {}
+ #endif /* CONFIG_SMP */
+ 
+ static void
+-place_entity(struct cfs_rq *cfs_rq, struct sched_entity *se, int flags)
++place_entity(struct cfs_rq *cfs_rq, struct sched_entity *se, int initial)
+ {
+ 	u64 vslice = calc_delta_fair(se->slice, se);
+ 	u64 vruntime = avg_vruntime(cfs_rq);
+@@ -5150,7 +5150,7 @@ place_entity(struct cfs_rq *cfs_rq, struct sched_entity *se, int flags)
+ 	 * on average, halfway through their slice, as such start tasks
+ 	 * off with half a slice to ease into the competition.
+ 	 */
+-	if (sched_feat(PLACE_DEADLINE_INITIAL) && (flags & ENQUEUE_INITIAL))
++	if (sched_feat(PLACE_DEADLINE_INITIAL) && initial)
+ 		vslice /= 2;
+ 
+ 	/*
+@@ -5174,7 +5174,7 @@ enqueue_entity(struct cfs_rq *cfs_rq, struct sched_entity *se, int flags)
+ 	 * update_curr().
+ 	 */
+ 	if (curr)
+-		place_entity(cfs_rq, se, flags);
++		place_entity(cfs_rq, se, 0);
+ 
+ 	update_curr(cfs_rq);
+ 
+@@ -5201,7 +5201,7 @@ enqueue_entity(struct cfs_rq *cfs_rq, struct sched_entity *se, int flags)
+ 	 * we can place the entity.
+ 	 */
+ 	if (!curr)
+-		place_entity(cfs_rq, se, flags);
++		place_entity(cfs_rq, se, 0);
+ 
+ 	account_entity_enqueue(cfs_rq, se);
+ 
+@@ -12691,7 +12691,7 @@ static void task_fork_fair(struct task_struct *p)
+ 	curr = cfs_rq->curr;
+ 	if (curr)
+ 		update_curr(cfs_rq);
+-	place_entity(cfs_rq, se, ENQUEUE_INITIAL);
++	place_entity(cfs_rq, se, 1);
+ 	rq_unlock(rq, &rf);
+ }
+ 
+diff --git a/kernel/sched/sched.h b/kernel/sched/sched.h
+index 5e5edbcaa3d..252f302e1b9 100644
+--- a/kernel/sched/sched.h
++++ b/kernel/sched/sched.h
+@@ -2366,7 +2366,6 @@ extern const u32		sched_prio_to_wmult[40];
+ #else
+ #define ENQUEUE_MIGRATED	0x00
+ #endif
+-#define ENQUEUE_INITIAL		0x80
+ #define ENQUEUE_MIGRATING	0x100
+ #define ENQUEUE_DELAYED		0x200
+ #define ENQUEUE_RQ_SELECTED	0x400
