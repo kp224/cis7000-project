@@ -1,0 +1,33 @@
+From e93cde904dded04750c6af683fd7875455e74c30 Mon Sep 17 00:00:00 2001
+From: Kasra Panahi <kasrapanahi2@gmail.com>
+Date: Mon, 30 Nov 2026 00:20:57 -0500
+Subject: [PATCH] Revert "sched/eevdf: Add feature comments"
+
+Reverts upstream f25b7b32b0db6d71b07b06fe8de45b0408541c2a.
+Remove comments describing PLACE_DEADLINE_INITIAL and RUN_TO_PARITY;
+retain the features for their later reversals.
+Conflicts fixed by hand: None.
+Plain-revert check: identical.
+---
+ kernel/sched/features.h | 7 -------
+ 1 file changed, 7 deletions(-)
+
+diff --git a/kernel/sched/features.h b/kernel/sched/features.h
+index 97fb2d49208..929021fd6bc 100644
+--- a/kernel/sched/features.h
++++ b/kernel/sched/features.h
+@@ -5,14 +5,7 @@
+  * sleep+wake cycles. EEVDF placement strategy #1, #2 if disabled.
+  */
+ SCHED_FEAT(PLACE_LAG, true)
+-/*
+- * Give new tasks half a slice to ease into the competition.
+- */
+ SCHED_FEAT(PLACE_DEADLINE_INITIAL, true)
+-/*
+- * Inhibit (wakeup) preemption until the current task has either matched the
+- * 0-lag point or until is has exhausted it's slice.
+- */
+ SCHED_FEAT(RUN_TO_PARITY, true)
+ 
+ /*
