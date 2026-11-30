@@ -24,3 +24,4 @@
 0024-revert-reweight-entity-avruntime.patch
 0025-revert-always-update-v-on-reweight.patch
 0026-revert-remove-next-buddy-marked.patch
+0027-revert-reweight-min-vruntime-update.patch
