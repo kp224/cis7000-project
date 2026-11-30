@@ -1,0 +1,18 @@
+{
+  "schema_version": 1,
+  "version": "v59.1",
+  "platform": "linux-amd64",
+  "release_url": "https://github.com/google/perfetto/releases/tag/v59.1",
+  "tools": {
+    "tracebox": {
+      "url": "https://commondatastorage.googleapis.com/perfetto-luci-artifacts/v59.1/linux-amd64/tracebox",
+      "sha256": "e017b1496d2ce588b97ddebcfc240f62dbf40c0ab65f596af4dd0a5fdf55a352",
+      "size_bytes": 3865232
+    },
+    "trace_processor_shell": {
+      "url": "https://commondatastorage.googleapis.com/perfetto-luci-artifacts/v59.1/linux-amd64/trace_processor_shell",
+      "sha256": "2434129a3af4dc9e2034a476f7b76447b490975213e301769310d3bd0d5d6458",
+      "size_bytes": 15885448
+    }
+  }
+}

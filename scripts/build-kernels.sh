@@ -54,6 +54,11 @@ for key in "${drivers[@]}" EXT4_FS SERIAL_8250_CONSOLE EFI BLK_DEV_INITRD NFS_FS
         echo "Missing required driver for $node_type: CONFIG_$key" >&2; exit 1;
     }
 done
+for key in FTRACE TRACING EVENT_TRACING TRACEPOINTS; do
+    grep -q "^CONFIG_${key}=y$" "$config" || {
+        echo "Missing scheduler tracing support: CONFIG_$key" >&2; exit 1;
+    }
+done
 if [[ "$config" != "$common/ready.config" ]]; then
     cp "$config" "$common/ready.config"
 fi

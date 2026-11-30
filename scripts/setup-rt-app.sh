@@ -36,3 +36,8 @@ cd "$out"
 make -j"$jobs"
 test -x "$out/src/rt-app"
 printf 'Built rt-app %s: %s\n' "$RT_APP_COMMIT" "$out/src/rt-app"
+
+# Every node prepared for this benchmark also gets the same pinned recorder
+# and trace processor. The standalone installer can verify/repair its cache.
+bash "$project_root/scripts/setup-tracing.sh"
+sudo -n systemctl start sys-kernel-tracing.mount
