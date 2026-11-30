@@ -96,8 +96,8 @@ newest first (`git rev-list --topo-order v6.6..v6.12`), then the 17 commits in
 | `faa42d29419` | SCHED_IDLE cgroup-hierarchy fix; independent of EEVDF. |
 | `d3296052870`, `e83edbf88f1` | `reweight_task()` class hook; independent of EEVDF. |
 | `5d69eca542e`, `c708a4dc5ab`, `5fe6ec8f6ab` | Shared runtime accounting across classes. |
-| dl_server series (`63ba8422f87`, `557a6bfc662`, `a110a81c52a`, `d741f297bce`, ...) | Present in stock 6.12 EEVDF; keeping it in both 6.12 kernels avoids a confound. Pending decision. |
-| sched_ext series | Separate class; off unless a BPF scheduler loads. Pending decision. |
+| dl_server series (`63ba8422f87`, `557a6bfc662`, `a110a81c52a`, `d741f297bce`, ...) | Keep: it calls the fair picker without depending on EEVDF selection, and retaining it in both 6.12 kernels avoids a confound. See [DECISIONS.md](DECISIONS.md). |
+| sched_ext series | Keep: separate class, inactive unless a BPF scheduler loads; adapt its fair hooks during conflicts. See [DECISIONS.md](DECISIONS.md). |
 
 ## Effect on the 6.6 reversals
 
