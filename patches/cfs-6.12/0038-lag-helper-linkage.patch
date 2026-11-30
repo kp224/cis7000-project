@@ -1,0 +1,41 @@
+From f87aec5c362fea62d8a3d38c46acce9903f189a1 Mon Sep 17 00:00:00 2001
+From: Kasra Panahi <kasrapanahi2@gmail.com>
+Date: Mon, 30 Nov 2026 01:44:49 -0500
+Subject: [PATCH] Revert "sched/fair: Make update_entity_lag() static"
+
+Reverts upstream c958ca2013e28e7573ad95c028198cb67c1352dd.
+Restore external linkage for update_entity_lag() ahead of its removal.
+Declare the helper in sched.h for the 6.12 missing-prototypes build check.
+Conflicts fixed by hand: None.
+
+Plain-revert check: differs in kernel/sched/sched.h; add the prototype required by -Werror=missing-prototypes.
+---
+ kernel/sched/fair.c  | 2 +-
+ kernel/sched/sched.h | 1 +
+ 2 files changed, 2 insertions(+), 1 deletion(-)
+
+diff --git a/kernel/sched/fair.c b/kernel/sched/fair.c
+index a67b123bbcd..b9d99e5bc03 100644
+--- a/kernel/sched/fair.c
++++ b/kernel/sched/fair.c
+@@ -690,7 +690,7 @@ u64 avg_vruntime(struct cfs_rq *cfs_rq)
+  *
+  * XXX could add max_slice to the augmented data to track this.
+  */
+-static void update_entity_lag(struct cfs_rq *cfs_rq, struct sched_entity *se)
++void update_entity_lag(struct cfs_rq *cfs_rq, struct sched_entity *se)
+ {
+ 	s64 lag, limit;
+ 
+diff --git a/kernel/sched/sched.h b/kernel/sched/sched.h
+index f31456a9916..5e5edbcaa3d 100644
+--- a/kernel/sched/sched.h
++++ b/kernel/sched/sched.h
+@@ -3776,6 +3776,7 @@ static inline void init_sched_mm_cid(struct task_struct *t) { }
+ #endif /* !CONFIG_SCHED_MM_CID */
+ 
+ extern u64 avg_vruntime(struct cfs_rq *cfs_rq);
++extern void update_entity_lag(struct cfs_rq *cfs_rq, struct sched_entity *se);
+ extern int entity_eligible(struct cfs_rq *cfs_rq, struct sched_entity *se);
+ 
+ #ifdef CONFIG_RT_MUTEXES
