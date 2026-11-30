@@ -9,3 +9,4 @@
 0009-revert-custom-fair-slice.patch
 0010-revert-preempt-short.patch
 0011-revert-relative-deadline.patch
+0012-revert-delayed-dequeue-pelt.patch
