@@ -3,6 +3,8 @@
 The Mac downloader rechecks the saved observations and checksums with this
 frozen Python module. Native trace parsing takes place on the Linux node.
 """
+from kernel_series import SERIES, kernel_release, kernels, grub_entry
+
 import csv
 import io
 import math
@@ -270,7 +272,7 @@ def verify_trace(directory, plan, variant, case):
     require(file_hashes(directory) == complete['sha256'], 'Diagnostic file checksum mismatch')
     require(read(directory / 'state.json')['status'] == 'complete', 'Diagnostic worker did not complete')
     ctx = read(directory / 'context.json')
-    require(identity(ctx) == plan['identity'] and ctx['kernel'] == '6.6.0-cis7000-' + variant,
+    require(identity(ctx) == plan['identity'] and ctx['kernel'] == kernel_release(plan.get('series', '6.6'), variant),
             'Diagnostic identity differs from plan')
     require(ctx.get('experiment', 'sweep') == plan.get('experiment', 'sweep'), 'Diagnostic experiment differs')
     require(ctx.get('kind') == 'diagnostic' and ctx.get('trace_seconds') == plan['tracing']['seconds']
@@ -283,7 +285,7 @@ def verify_trace(directory, plan, variant, case):
         metadata = read(directory / name / 'metadata.json')
         expected = dict(case=case, calibration=plan['calibration'], min_seconds=plan['tracing']['seconds'],
                         min_jobs=1, repeat=1, warmup=name == 'warmup', kind='diagnostic',
-                        kernel='6.6.0-cis7000-' + variant, variant=variant,
+                        kernel=kernel_release(plan.get('series', '6.6'), variant), variant=variant,
                         hostname=plan['hostname'], harness_sha256=plan['harness_sha256'])
         if plan.get('experiment'):
             expected['experiment'] = plan['experiment']

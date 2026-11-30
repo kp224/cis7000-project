@@ -1,5 +1,7 @@
 #!/usr/bin/env python3
 """Run one warmup and measured case on the node; preserve failures for inspection."""
+from kernel_series import SERIES, kernel_release, kernels, grub_entry
+
 import argparse
 from contextlib import contextmanager
 import fcntl
@@ -54,7 +56,7 @@ def cpu_list(value):
 
 def context():
     kernel = os.uname().release
-    if kernel not in ('6.6.0-cis7000-cfs', '6.6.0-cis7000-eevdf'):
+    if kernel not in set().union(*(kernels(series) for series in SERIES)):
         raise RuntimeError('Boot a test kernel before running the sweep')
     if not {0, 2}.issubset(os.sched_getaffinity(0)) or os.getpriority(os.PRIO_PROCESS, 0) != 0:
         raise RuntimeError('CPUs 0 and 2 and nice 0 are required')
@@ -135,6 +137,7 @@ def main():
     parser.add_argument('output', type=Path)
     parser.add_argument('--case', required=True)
     parser.add_argument('--experiment', choices=('sweep', 'experiment1'), default='sweep')
+    parser.add_argument('--series', choices=SERIES, default='6.6')
     parser.add_argument('--variant', choices=('cfs', 'eevdf'), required=True)
     parser.add_argument('--repeat', type=int, required=True)
     parser.add_argument('--calibration', type=int, required=True)
@@ -158,9 +161,10 @@ def main():
         save(out / 'state.json', state)
         try:
             common = context()
+            common['series'] = args.series
             if args.experiment != 'sweep':
                 common['experiment'] = args.experiment
-            if common['variant'] != args.variant or common['hostname'] != args.hostname:
+            if common['kernel'] != kernel_release(args.series, args.variant) or common['hostname'] != args.hostname:
                 raise RuntimeError('Wrong kernel or allocated node')
             if common['harness_sha256'] != args.code_hash:
                 raise RuntimeError('Harness changed since plan creation')

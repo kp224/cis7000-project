@@ -1,4 +1,6 @@
 """Experiment 1–3 definitions and strict validation of their rt-app logs."""
+from kernel_series import SERIES, kernel_release, kernels, grub_entry
+
 import argparse
 import hashlib
 import json
@@ -152,7 +154,7 @@ def analyze_run(path):
     config = json.loads(raw)
     meta = json.loads((path / 'metadata.json').read_text())
     check(meta['returncode'] == 0, 'rt-app failed')
-    check(meta['kernel'] == '6.6.0-cis7000-' + meta['variant'], 'Wrong kernel')
+    check(meta['kernel'] == kernel_release(meta.get('series', '6.6'), meta['variant']), 'Wrong kernel')
     check(hashlib.sha256(raw).hexdigest() == meta['config_sha256'], 'Config checksum')
     expected = make_config(meta['case'], meta['calibration'], warmup=meta['warmup'],
                            min_seconds=meta['min_seconds'], min_jobs=meta['min_jobs'],

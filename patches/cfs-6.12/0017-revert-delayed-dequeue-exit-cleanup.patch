@@ -1,0 +1,113 @@
+From 6c031a6519351e28cd4047a2ed2269a95cf8b18e Mon Sep 17 00:00:00 2001
+From: Kasra Panahi <kasrapanahi2@gmail.com>
+Date: Mon, 30 Nov 2026 00:09:09 -0500
+Subject: [PATCH] Revert "sched/fair: Prepare exit/cleanup paths for
+ delayed_dequeue"
+
+Reverts upstream 2e0199df252a536a03f4cb0810324dff523d1e79.
+Remove delayed-dequeue exit and group cleanup paths and restore
+switched_from_fair() to its single detach_task_cfs_rq(p) call.
+Conflicts fixed by hand: kernel/sched/fair.c, switched_from_fair():
+remove the remaining delayed cleanup block; 0013 already removed DELAY_ZERO.
+
+Plain-revert check: differs/conflicts in kernel/sched/fair.c; 0013 already removed the DELAY_ZERO lines in switched_from_fair().
+---
+ kernel/sched/fair.c | 57 +++++++++++----------------------------------
+ 1 file changed, 13 insertions(+), 44 deletions(-)
+
+diff --git a/kernel/sched/fair.c b/kernel/sched/fair.c
+index add0bbf7242..0a207a75527 100644
+--- a/kernel/sched/fair.c
++++ b/kernel/sched/fair.c
+@@ -8450,21 +8450,7 @@ static void migrate_task_rq_fair(struct task_struct *p, int new_cpu)
+ 
+ static void task_dead_fair(struct task_struct *p)
+ {
+-	struct sched_entity *se = &p->se;
+-
+-	if (se->sched_delayed) {
+-		struct rq_flags rf;
+-		struct rq *rq;
+-
+-		rq = task_rq_lock(p, &rf);
+-		if (se->sched_delayed) {
+-			update_rq_clock(rq);
+-			dequeue_entities(rq, se, DEQUEUE_SLEEP | DEQUEUE_DELAYED);
+-		}
+-		task_rq_unlock(rq, p, &rf);
+-	}
+-
+-	remove_entity_load_avg(se);
++	remove_entity_load_avg(&p->se);
+ }
+ 
+ /*
+@@ -12934,20 +12920,10 @@ static void attach_task_cfs_rq(struct task_struct *p)
+ static void switched_from_fair(struct rq *rq, struct task_struct *p)
+ {
+ 	detach_task_cfs_rq(p);
+-	/*
+-	 * Since this is called after changing class, this is a little weird
+-	 * and we cannot use DEQUEUE_DELAYED.
+-	 */
+-	if (p->se.sched_delayed) {
+-		dequeue_task(rq, p, DEQUEUE_NOCLOCK | DEQUEUE_SLEEP);
+-		p->se.sched_delayed = 0;
+-	}
+ }
+ 
+ static void switched_to_fair(struct rq *rq, struct task_struct *p)
+ {
+-	SCHED_WARN_ON(p->se.sched_delayed);
+-
+ 	attach_task_cfs_rq(p);
+ 
+ 	set_task_max_allowed_capacity(p);
+@@ -13114,35 +13090,28 @@ void online_fair_sched_group(struct task_group *tg)
+ 
+ void unregister_fair_sched_group(struct task_group *tg)
+ {
++	unsigned long flags;
++	struct rq *rq;
+ 	int cpu;
+ 
+ 	destroy_cfs_bandwidth(tg_cfs_bandwidth(tg));
+ 
+ 	for_each_possible_cpu(cpu) {
+-		struct cfs_rq *cfs_rq = tg->cfs_rq[cpu];
+-		struct sched_entity *se = tg->se[cpu];
+-		struct rq *rq = cpu_rq(cpu);
+-
+-		if (se) {
+-			if (se->sched_delayed) {
+-				guard(rq_lock_irqsave)(rq);
+-				if (se->sched_delayed) {
+-					update_rq_clock(rq);
+-					dequeue_entities(rq, se, DEQUEUE_SLEEP | DEQUEUE_DELAYED);
+-				}
+-				list_del_leaf_cfs_rq(cfs_rq);
+-			}
+-			remove_entity_load_avg(se);
+-		}
++		if (tg->se[cpu])
++			remove_entity_load_avg(tg->se[cpu]);
+ 
+ 		/*
+ 		 * Only empty task groups can be destroyed; so we can speculatively
+ 		 * check on_list without danger of it being re-added.
+ 		 */
+-		if (cfs_rq->on_list) {
+-			guard(rq_lock_irqsave)(rq);
+-			list_del_leaf_cfs_rq(cfs_rq);
+-		}
++		if (!tg->cfs_rq[cpu]->on_list)
++			continue;
++
++		rq = cpu_rq(cpu);
++
++		raw_spin_rq_lock_irqsave(rq, flags);
++		list_del_leaf_cfs_rq(tg->cfs_rq[cpu]);
++		raw_spin_rq_unlock_irqrestore(rq, flags);
+ 	}
+ }
+ 

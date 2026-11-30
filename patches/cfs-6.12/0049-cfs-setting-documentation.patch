@@ -1,0 +1,27 @@
+From 250cc54ccab8605600e34ae13646980562c50a8e Mon Sep 17 00:00:00 2001
+From: Kasra Panahi <kasrapanahi2@gmail.com>
+Date: Mon, 30 Nov 2026 14:02:41 -0500
+Subject: [PATCH] Revert "sched/eevdf/doc: Modify the documented knob to
+ base_slice_ns as well"
+
+Reverts upstream 2f88c8e802c8b128a155976631f4eb2ce4f3c805.
+Restores the CFS min_granularity_ns setting name in the scheduler documentation.
+Conflicts fixed by hand: None.
+Plain-revert check: identical.
+---
+ Documentation/scheduler/sched-design-CFS.rst | 2 +-
+ 1 file changed, 1 insertion(+), 1 deletion(-)
+
+diff --git a/Documentation/scheduler/sched-design-CFS.rst b/Documentation/scheduler/sched-design-CFS.rst
+index 8786f219fc..4cad940175 100644
+--- a/Documentation/scheduler/sched-design-CFS.rst
++++ b/Documentation/scheduler/sched-design-CFS.rst
+@@ -98,7 +98,7 @@ other HZ detail.  Thus the CFS scheduler has no notion of "timeslices" in the
+ way the previous scheduler had, and has no heuristics whatsoever.  There is
+ only one central tunable (you have to switch on CONFIG_SCHED_DEBUG):
+ 
+-   /sys/kernel/debug/sched/base_slice_ns
++   /sys/kernel/debug/sched/min_granularity_ns
+ 
+ which can be used to tune the scheduler from "desktop" (i.e., low latencies) to
+ "server" (i.e., good batching) workloads.  It defaults to a setting suitable

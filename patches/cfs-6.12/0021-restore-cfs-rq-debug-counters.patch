@@ -1,0 +1,72 @@
+From 027025264b4550cb55c488c82cdfb5a576a2c97a Mon Sep 17 00:00:00 2001
+From: Kasra Panahi <kasrapanahi2@gmail.com>
+Date: Mon, 30 Nov 2026 00:22:41 -0500
+Subject: [PATCH] Revert "sched/fair: Remove cfs_rq::nr_spread_over and
+ cfs_rq::exec_clock"
+
+Reverts upstream 2c2d9624697fc5e7dd84490ae01b80cc43ec2def.
+Restore both cfs_rq fields and their scheduler debug output.
+nr_spread_over regains its check_spread updater when 5e963f2bd465 is
+reversed later. exec_clock stays zero: its updater was removed by the
+retained 5d69eca542ee runtime-accounting unification.
+Conflicts fixed by hand: None.
+
+Plain-revert check: identical.
+---
+ kernel/sched/debug.c | 4 ++++
+ kernel/sched/sched.h | 6 ++++++
+ 2 files changed, 10 insertions(+)
+
+diff --git a/kernel/sched/debug.c b/kernel/sched/debug.c
+index 845b7923839..3f9e68b0edf 100644
+--- a/kernel/sched/debug.c
++++ b/kernel/sched/debug.c
+@@ -800,6 +800,8 @@ void print_cfs_rq(struct seq_file *m, int cpu, struct cfs_rq *cfs_rq)
+ 	SEQ_printf(m, "\n");
+ 	SEQ_printf(m, "cfs_rq[%d]:\n", cpu);
+ #endif
++	SEQ_printf(m, "  .%-30s: %Ld.%06ld\n", "exec_clock",
++			SPLIT_NS(cfs_rq->exec_clock));
+ 
+ 	raw_spin_rq_lock_irqsave(rq, flags);
+ 	root = __pick_root_entity(cfs_rq);
+@@ -826,6 +828,8 @@ void print_cfs_rq(struct seq_file *m, int cpu, struct cfs_rq *cfs_rq)
+ 			SPLIT_NS(right_vruntime));
+ 	spread = right_vruntime - left_vruntime;
+ 	SEQ_printf(m, "  .%-30s: %Ld.%06ld\n", "spread", SPLIT_NS(spread));
++	SEQ_printf(m, "  .%-30s: %d\n", "nr_spread_over",
++			cfs_rq->nr_spread_over);
+ 	SEQ_printf(m, "  .%-30s: %d\n", "nr_running", cfs_rq->nr_running);
+ 	SEQ_printf(m, "  .%-30s: %d\n", "h_nr_running", cfs_rq->h_nr_running);
+ 	SEQ_printf(m, "  .%-30s: %d\n", "idle_nr_running",
+diff --git a/kernel/sched/sched.h b/kernel/sched/sched.h
+index d09a717b574..e5969595da6 100644
+--- a/kernel/sched/sched.h
++++ b/kernel/sched/sched.h
+@@ -653,6 +653,7 @@ struct cfs_rq {
+ 	s64			avg_vruntime;
+ 	u64			avg_load;
+ 
++	u64			exec_clock;
+ 	u64			min_vruntime;
+ #ifdef CONFIG_SCHED_CORE
+ 	unsigned int		forceidle_seq;
+@@ -672,6 +673,10 @@ struct cfs_rq {
+ 	struct sched_entity	*curr;
+ 	struct sched_entity	*next;
+ 
++#ifdef	CONFIG_SCHED_DEBUG
++	unsigned int		nr_spread_over;
++#endif
++
+ #ifdef CONFIG_SMP
+ 	/*
+ 	 * CFS load tracking
+@@ -1247,6 +1252,7 @@ struct rq {
+ 	/* latency stats */
+ 	struct sched_info	rq_sched_info;
+ 	unsigned long long	rq_cpu_time;
++	/* could above be rq->cfs_rq.exec_clock + rq->rt_rq.rt_runtime ? */
+ 
+ 	/* sys_sched_yield() stats */
+ 	unsigned int		yld_count;

@@ -10,6 +10,7 @@ sys.dont_write_bytecode = True
 # project imports, regardless of the laptop's checkout, cwd, or PYTHONPATH.
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from artifacts import digest, read, require
+from kernel_series import kernels
 from protocol import identity, schedule_jobs, verify_planned_copy
 
 
@@ -46,6 +47,7 @@ def main():
         require(read(args.directory / 'state.json')['status'] == 'complete', 'Downloaded run is unfinished')
     else:
         ctx = read(args.context)
+        require(ctx['kernel'] in kernels(plan.get('series', '6.6')), 'Wrong kernel series')
         marker = args.directory / 'complete.json'
         require(digest(marker) == args.checksum, 'Boot check checksum mismatch')
         record = read(marker)

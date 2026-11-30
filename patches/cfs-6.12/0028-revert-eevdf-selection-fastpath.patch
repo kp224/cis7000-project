@@ -1,0 +1,69 @@
+From 7e04fdb80cd4cd6fd9dac744e25179de2194a641 Mon Sep 17 00:00:00 2001
+From: Kasra Panahi <kasrapanahi2@gmail.com>
+Date: Mon, 30 Nov 2026 00:37:48 -0500
+Subject: [PATCH] Revert "sched/eevdf: O(1) fastpath for task selection"
+
+Reverts upstream ee4373dc902c0a403dd084b254ce70a78f95466f.
+Remove the eligible-leftmost fastpath from pick_eevdf(), restoring
+heap search ahead of the deadline-sorted rbtree reversal.
+Conflicts fixed by hand: None.
+Plain-revert check: identical.
+---
+ kernel/sched/fair.c | 14 +++-----------
+ 1 file changed, 3 insertions(+), 11 deletions(-)
+
+diff --git a/kernel/sched/fair.c b/kernel/sched/fair.c
+index dbf7ed5090c..c258505decb 100644
+--- a/kernel/sched/fair.c
++++ b/kernel/sched/fair.c
+@@ -871,7 +871,6 @@ struct sched_entity *__pick_first_entity(struct cfs_rq *cfs_rq)
+ static struct sched_entity *pick_eevdf(struct cfs_rq *cfs_rq)
+ {
+ 	struct rb_node *node = cfs_rq->tasks_timeline.rb_root.rb_node;
+-	struct sched_entity *se = __pick_first_entity(cfs_rq);
+ 	struct sched_entity *curr = cfs_rq->curr;
+ 	struct sched_entity *best = NULL;
+ 
+@@ -880,7 +879,7 @@ static struct sched_entity *pick_eevdf(struct cfs_rq *cfs_rq)
+ 	 * in this cfs_rq, saving some cycles.
+ 	 */
+ 	if (cfs_rq->nr_running == 1)
+-		return curr && curr->on_rq ? curr : se;
++		return curr && curr->on_rq ? curr : __node_2_se(node);
+ 
+ 	if (curr && (!curr->on_rq || !entity_eligible(cfs_rq, curr)))
+ 		curr = NULL;
+@@ -892,14 +891,9 @@ static struct sched_entity *pick_eevdf(struct cfs_rq *cfs_rq)
+ 	if (sched_feat(RUN_TO_PARITY) && curr && curr->vlag == curr->deadline)
+ 		return curr;
+ 
+-	/* Pick the leftmost entity if it's eligible */
+-	if (se && entity_eligible(cfs_rq, se)) {
+-		best = se;
+-		goto found;
+-	}
+-
+ 	/* Heap search for the EEVD entity */
+ 	while (node) {
++		struct sched_entity *se = __node_2_se(node);
+ 		struct rb_node *left = node->rb_left;
+ 
+ 		/*
+@@ -912,8 +906,6 @@ static struct sched_entity *pick_eevdf(struct cfs_rq *cfs_rq)
+ 			continue;
+ 		}
+ 
+-		se = __node_2_se(node);
+-
+ 		/*
+ 		 * The left subtree either is empty or has no eligible
+ 		 * entity, so check the current node since it is the one
+@@ -926,7 +918,7 @@ static struct sched_entity *pick_eevdf(struct cfs_rq *cfs_rq)
+ 
+ 		node = node->rb_right;
+ 	}
+-found:
++
+ 	if (!best || (curr && entity_before(curr, best)))
+ 		best = curr;
+ 

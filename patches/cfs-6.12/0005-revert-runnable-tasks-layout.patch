@@ -1,0 +1,77 @@
+From bf7a066e60cabc9daccc7dff7fbe79dfa24089ef Mon Sep 17 00:00:00 2001
+From: Kasra Panahi <kasrapanahi2@gmail.com>
+Date: Sun, 29 Nov 2026 23:38:13 -0500
+Subject: [PATCH] Revert "sched/debug: Fix the runnable tasks output"
+
+Reverts upstream 2cab4bd024d23f658e40dce209dfd012f4e8b19a.
+Restore the earlier runnable-tasks table layout and sum_exec_runtime output
+before the later reversals adjust print_task() further.
+Conflicts fixed by hand: None.
+---
+ kernel/sched/debug.c | 31 ++++++++-----------------------
+ 1 file changed, 8 insertions(+), 23 deletions(-)
+
+diff --git a/kernel/sched/debug.c b/kernel/sched/debug.c
+index f4035c7a0fa..8ae255a257a 100644
+--- a/kernel/sched/debug.c
++++ b/kernel/sched/debug.c
+@@ -739,7 +739,7 @@ print_task(struct seq_file *m, struct rq *rq, struct task_struct *p)
+ 	else
+ 		SEQ_printf(m, " %c", task_state_to_char(p));
+ 
+-	SEQ_printf(m, " %15s %5d %9Ld.%06ld   %c   %9Ld.%06ld %c %9Ld.%06ld %9Ld.%06ld %9Ld   %5d ",
++	SEQ_printf(m, "%15s %5d %9Ld.%06ld %c %9Ld.%06ld %c %9Ld.%06ld %9Ld.%06ld %9Ld %5d ",
+ 		p->comm, task_pid_nr(p),
+ 		SPLIT_NS(p->se.vruntime),
+ 		entity_eligible(cfs_rq_of(&p->se), &p->se) ? 'E' : 'N',
+@@ -750,16 +750,17 @@ print_task(struct seq_file *m, struct rq *rq, struct task_struct *p)
+ 		(long long)(p->nvcsw + p->nivcsw),
+ 		p->prio);
+ 
+-	SEQ_printf(m, "%9lld.%06ld %9lld.%06ld %9lld.%06ld",
++	SEQ_printf(m, "%9lld.%06ld %9lld.%06ld %9lld.%06ld %9lld.%06ld",
+ 		SPLIT_NS(schedstat_val_or_zero(p->stats.wait_sum)),
++		SPLIT_NS(p->se.sum_exec_runtime),
+ 		SPLIT_NS(schedstat_val_or_zero(p->stats.sum_sleep_runtime)),
+ 		SPLIT_NS(schedstat_val_or_zero(p->stats.sum_block_runtime)));
+ 
+ #ifdef CONFIG_NUMA_BALANCING
+-	SEQ_printf(m, "   %d      %d", task_node(p), task_numa_group_id(p));
++	SEQ_printf(m, " %d %d", task_node(p), task_numa_group_id(p));
+ #endif
+ #ifdef CONFIG_CGROUP_SCHED
+-	SEQ_printf_task_group_path(m, task_group(p), "        %s")
++	SEQ_printf_task_group_path(m, task_group(p), " %s")
+ #endif
+ 
+ 	SEQ_printf(m, "\n");
+@@ -771,26 +772,10 @@ static void print_rq(struct seq_file *m, struct rq *rq, int rq_cpu)
+ 
+ 	SEQ_printf(m, "\n");
+ 	SEQ_printf(m, "runnable tasks:\n");
+-	SEQ_printf(m, " S            task   PID       vruntime   eligible    "
+-		   "deadline             slice          sum-exec      switches  "
+-		   "prio         wait-time        sum-sleep       sum-block"
+-#ifdef CONFIG_NUMA_BALANCING
+-		   "  node   group-id"
+-#endif
+-#ifdef CONFIG_CGROUP_SCHED
+-		   "  group-path"
+-#endif
+-		   "\n");
++	SEQ_printf(m, " S            task   PID         tree-key  switches  prio"
++		   "     wait-time             sum-exec        sum-sleep\n");
+ 	SEQ_printf(m, "-------------------------------------------------------"
+-		   "------------------------------------------------------"
+-		   "------------------------------------------------------"
+-#ifdef CONFIG_NUMA_BALANCING
+-		   "--------------"
+-#endif
+-#ifdef CONFIG_CGROUP_SCHED
+-		   "--------------"
+-#endif
+-		   "\n");
++		   "------------------------------------------------------\n");
+ 
+ 	rcu_read_lock();
+ 	for_each_process_thread(g, p) {

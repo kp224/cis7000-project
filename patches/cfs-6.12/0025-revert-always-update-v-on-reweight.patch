@@ -1,0 +1,31 @@
+From 968c581df7d0d67795ee3717670a1184000ba0f8 Mon Sep 17 00:00:00 2001
+From: Kasra Panahi <kasrapanahi2@gmail.com>
+Date: Mon, 30 Nov 2026 00:31:55 -0500
+Subject: [PATCH] Revert "sched/eevdf: Always update V if se->on_rq when
+ reweighting"
+
+Reverts upstream 11b1b8bc2b98e21ddf47e08b56c21502c685b2c3.
+Restore updating current execution time only when reweighting the
+current entity; dequeue non-current runnable entities instead.
+Conflicts fixed by hand: None.
+Plain-revert check: identical.
+---
+ kernel/sched/fair.c | 5 +++--
+ 1 file changed, 3 insertions(+), 2 deletions(-)
+
+diff --git a/kernel/sched/fair.c b/kernel/sched/fair.c
+index 9b6b42f550e..a50ac045d2d 100644
+--- a/kernel/sched/fair.c
++++ b/kernel/sched/fair.c
+@@ -3804,8 +3804,9 @@ static void reweight_entity(struct cfs_rq *cfs_rq, struct sched_entity *se,
+ 
+ 	if (se->on_rq) {
+ 		/* commit outstanding execution time */
+-		update_curr(cfs_rq);
+-		if (!curr)
++		if (curr)
++			update_curr(cfs_rq);
++		else
+ 			__dequeue_entity(cfs_rq, se);
+ 		update_load_sub(&cfs_rq->load, se->load.weight);
+ 	}

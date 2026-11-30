@@ -1,0 +1,75 @@
+From 889a3e5696548326a60f171a79104eb8e236edfb Mon Sep 17 00:00:00 2001
+From: Kasra Panahi <kasrapanahi2@gmail.com>
+Date: Mon, 30 Nov 2026 00:04:13 -0500
+Subject: [PATCH] Revert "sched/fair: Implement ENQUEUE_DELAYED"
+
+Reverts upstream 781773e3b68031bd001c0c18aa72e8470c225ebd.
+Remove fair delayed requeue handling and keep the unthrottle warning removed.
+Retain the generic ENQUEUE_DELAYED flag used by core.c.
+Conflicts fixed by hand: kernel/sched/fair.c/requeue_delayed_entity: remove
+helper already simplified by earlier reversals; remove its enqueue paths.
+Plain-revert check: differs/conflicts in kernel/sched/fair.c; earlier reversals simplified the removed helper.
+---
+ kernel/sched/fair.c | 27 +--------------------------
+ 1 file changed, 1 insertion(+), 26 deletions(-)
+
+diff --git a/kernel/sched/fair.c b/kernel/sched/fair.c
+index 3cae7677078..e4700a56825 100644
+--- a/kernel/sched/fair.c
++++ b/kernel/sched/fair.c
+@@ -5298,9 +5298,6 @@ static inline int cfs_rq_throttled(struct cfs_rq *cfs_rq);
+ 
+ static inline bool cfs_bandwidth_used(void);
+ 
+-static void
+-requeue_delayed_entity(struct sched_entity *se);
+-
+ static void
+ enqueue_entity(struct cfs_rq *cfs_rq, struct sched_entity *se, int flags)
+ {
+@@ -6785,20 +6782,6 @@ static int sched_idle_cpu(int cpu)
+ }
+ #endif
+ 
+-static void
+-requeue_delayed_entity(struct sched_entity *se)
+-{
+-	/*
+-	 * se->sched_delayed should imply: se->on_rq == 1.
+-	 * Because a delayed entity is one that is still on
+-	 * the runqueue competing until elegibility.
+-	 */
+-	SCHED_WARN_ON(!se->sched_delayed);
+-	SCHED_WARN_ON(!se->on_rq);
+-
+-	se->sched_delayed = 0;
+-}
+-
+ /*
+  * The enqueue_task method is called before nr_running is
+  * increased. Here we update the fair scheduling stats and
+@@ -6813,11 +6796,6 @@ enqueue_task_fair(struct rq *rq, struct task_struct *p, int flags)
+ 	int task_new = !(flags & ENQUEUE_WAKEUP);
+ 	int rq_h_nr_running = rq->cfs.h_nr_running;
+ 
+-	if (flags & ENQUEUE_DELAYED) {
+-		requeue_delayed_entity(se);
+-		return;
+-	}
+-
+ 	/*
+ 	 * The code below (indirectly) updates schedutil which looks at
+ 	 * the cfs_rq utilization to select a frequency.
+@@ -6835,11 +6813,8 @@ enqueue_task_fair(struct rq *rq, struct task_struct *p, int flags)
+ 		cpufreq_update_util(rq, SCHED_CPUFREQ_IOWAIT);
+ 
+ 	for_each_sched_entity(se) {
+-		if (se->on_rq) {
+-			if (se->sched_delayed)
+-				requeue_delayed_entity(se);
++		if (se->on_rq)
+ 			break;
+-		}
+ 		cfs_rq = cfs_rq_of(se);
+ 		enqueue_entity(cfs_rq, se, flags);
+ 

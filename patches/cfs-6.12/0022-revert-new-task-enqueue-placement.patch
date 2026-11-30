@@ -1,0 +1,56 @@
+From d59c6c7a03e0983bfeafb5cd5bfea9b5ee02e07d Mon Sep 17 00:00:00 2001
+From: Kasra Panahi <kasrapanahi2@gmail.com>
+Date: Mon, 30 Nov 2026 00:24:57 -0500
+Subject: [PATCH] Revert "sched: Initialize the vruntime of a new task when it
+ is first enqueued"
+
+Reverts upstream c40dd90ac045fa1fdf6acc5bf9109a2315e6c92c.
+Restore initial task placement in task_fork_fair() and remove ENQUEUE_INITIAL
+from wake_up_new_task(), preparing for classic CFS fork placement.
+Conflicts fixed by hand: None.
+Plain-revert check: identical.
+---
+ kernel/sched/core.c |  2 +-
+ kernel/sched/fair.c | 15 +++++++++++++++
+ 2 files changed, 16 insertions(+), 1 deletion(-)
+
+diff --git a/kernel/sched/core.c b/kernel/sched/core.c
+index 9921dd81f5e..48cff29ea82 100644
+--- a/kernel/sched/core.c
++++ b/kernel/sched/core.c
+@@ -4825,7 +4825,7 @@ void wake_up_new_task(struct task_struct *p)
+ 	update_rq_clock(rq);
+ 	post_init_entity_util_avg(p);
+ 
+-	activate_task(rq, p, ENQUEUE_NOCLOCK | ENQUEUE_INITIAL);
++	activate_task(rq, p, ENQUEUE_NOCLOCK);
+ 	trace_sched_wakeup_new(p);
+ 	wakeup_preempt(rq, p, wake_flags);
+ #ifdef CONFIG_SMP
+diff --git a/kernel/sched/fair.c b/kernel/sched/fair.c
+index 27a0f4840c3..a59ce9247b2 100644
+--- a/kernel/sched/fair.c
++++ b/kernel/sched/fair.c
+@@ -12815,7 +12815,22 @@ static void task_tick_fair(struct rq *rq, struct task_struct *curr, int queued)
+  */
+ static void task_fork_fair(struct task_struct *p)
+ {
++	struct sched_entity *se = &p->se, *curr;
++	struct cfs_rq *cfs_rq;
++	struct rq *rq = this_rq();
++	struct rq_flags rf;
++
++	rq_lock(rq, &rf);
++	update_rq_clock(rq);
++
+ 	set_task_max_allowed_capacity(p);
++
++	cfs_rq = task_cfs_rq(current);
++	curr = cfs_rq->curr;
++	if (curr)
++		update_curr(cfs_rq);
++	place_entity(cfs_rq, se, ENQUEUE_INITIAL);
++	rq_unlock(rq, &rf);
+ }
+ 
+ /*

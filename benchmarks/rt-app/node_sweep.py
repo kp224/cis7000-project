@@ -1,5 +1,7 @@
 #!/usr/bin/env python3
 """Run an rt-app sweep on the test node, resuming from disk after kernel boots."""
+from kernel_series import SERIES, kernel_release, kernels, grub_entry
+
 import argparse
 from contextlib import contextmanager
 from datetime import datetime
@@ -23,7 +25,7 @@ from sweep import cases, experiment_cases, code_hash, make_config, timeout_secon
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[1]
 SERVICE = 'cis7000-sweep.service'
-KERNELS = {'6.6.0-cis7000-' + v for v in ('eevdf', 'cfs')}
+KERNELS = set().union(*(kernels(series) for series in SERIES))
 PAUSED = {'paused_before_expiration', 'paused_disk_space'}
 TERMINAL = {'complete', 'failed'} | PAUSED
 
@@ -95,7 +97,7 @@ def deadline_values(value, margin):
 
 def initialize(args, output):
     require(not output.exists(), 'Dataset already exists; use a new name for a fresh run')
-    require(os.uname().release in KERNELS, 'Boot either installed test kernel before initializing')
+    require(os.uname().release in kernels(getattr(args, 'series', '6.6')), 'Boot either installed test kernel before initializing')
     require(min(args.calibration, args.repeats, args.min_seconds, args.min_jobs, args.min_free_gib) > 0,
             'Calibration, repeats, run lengths, and free-space reserve must be positive')
     expires, cutoff = deadline_values(args.deadline, args.download_margin_minutes)
@@ -136,7 +138,7 @@ def initialize(args, output):
         if trace_only:
             selected = [case for case in selected if case['id'] in trace_ids]
     ctx = live_context()
-    plan = dict(schema_version=2 if tracing else 1, controller='node_sweep', dataset=output.name,
+    plan = dict(series=getattr(args, 'series', '6.6'), schema_version=2 if tracing else 1, controller='node_sweep', dataset=output.name,
                 root=str(ROOT), output=str(output), created_unix=time.time(),
                 machine=machine(), hostname=ctx['hostname'], identity=identity(ctx),
                 initial_context=ctx, harness_sha256=code_hash(HERE),
@@ -260,17 +262,18 @@ def wait_for_boot_identity(plan, progress, timeout=180):
         time.sleep(2)
 
 
-def request_reboot(output, progress, variant):
+def request_reboot(output, progress, variant, series='6.6'):
     progress.update(status='rebooting', pending_reboot=dict(
-        from_boot=boot_id(), kernel='6.6.0-cis7000-' + variant, requested_unix=time.time()))
+        from_boot=boot_id(), kernel=kernel_release(series, variant), requested_unix=time.time()))
     save(output / 'progress.json', progress)
-    subprocess.run(['sudo', '-n', 'grub-reboot', 'cis7000-' + variant], check=True)
+    subprocess.run(['sudo', '-n', 'grub-reboot', grub_entry(series, variant)], check=True)
     os.sync()
     subprocess.run(['sudo', '-n', 'systemctl', 'reboot'], check=True)
 
 
 def check_context(plan):
     ctx = live_context()
+    require(ctx['kernel'] in kernels(plan.get('series', '6.6')), 'Wrong kernel series')
     require(identity(ctx) == plan['identity'],
             'Machine, binary, normalized kernel config, or CPU settings changed')
     return ctx
@@ -374,6 +377,7 @@ def run_case(plan, output, relative, variant, repeat, case, lock_fd):
             '--hostname', plan['hostname'], '--deadline', str(plan['deadline']),
             '--min-seconds', str(plan['min_seconds']), '--min-jobs', str(plan['min_jobs']),
             '--lock-fd', str(lock_fd)]
+    args += ['--series', plan.get('series', '6.6')]
     if plan.get('experiment'):
         args += ['--experiment', plan['experiment']]
     budget = sum(timeout_seconds(make_config(case, plan['calibration'], warmup=w,
@@ -395,6 +399,7 @@ def run_diagnostic(plan, output, job, lock_fd):
             '--hostname', plan['hostname'], '--deadline', str(plan['deadline']),
             '--trace-seconds', str(plan['tracing']['seconds']), '--lock-fd', str(lock_fd),
             '--tool-manifest', str(ROOT / 'work/perfetto/tools.json')]
+    args += ['--series', plan.get('series', '6.6')]
     if plan.get('experiment'):
         args += ['--experiment', plan['experiment']]
     effective = job_plan(plan, job)
@@ -441,6 +446,7 @@ def run(plan, output, lock_fd):
         wait_for_boot_identity(plan, progress)
         validate_plan(plan, output)
         plan = effective_plan(plan, output)
+        require(os.uname().release in kernels(plan.get('series', '6.6')), 'Wrong kernel series')
         reconcile_boot(progress, boot_id(), os.uname().release)
         published = read(output / 'completed.json')
         jobs = list(schedule_jobs(plan))
@@ -472,8 +478,8 @@ def run(plan, output, lock_fd):
                     if not admitted:
                         progress.update(status='paused_before_expiration', next_case=relative)
                         break
-                    if os.uname().release != '6.6.0-cis7000-' + variant:
-                        request_reboot(output, progress, variant)
+                    if os.uname().release != kernel_release(plan.get('series', '6.6'), variant):
+                        request_reboot(output, progress, variant, plan.get('series', '6.6'))
                         return 0
                     boot_checks(plan, output)
                     # Recheck admission after smoke checks and disk work.
@@ -612,6 +618,7 @@ def main(argv=None):
     commands = parser.add_subparsers(dest='command', required=True)
     init = commands.add_parser('init', help='Create a fresh plan on the test node')
     init.add_argument('dataset', type=dataset_name)
+    init.add_argument('--series', choices=SERIES, default='6.6')
     init.add_argument('--experiment', choices=('sweep', 'experiment1'), default='sweep')
     init.add_argument('--deadline', required=True, help='Actual allocation expiration with timezone offset')
     init.add_argument('--calibration', type=int, required=True, help='Fresh numeric calibration on this node')

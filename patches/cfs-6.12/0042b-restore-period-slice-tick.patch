@@ -1,0 +1,315 @@
+From aff4bcd35c6b11abfc16c0df42c9eeae522a4b44 Mon Sep 17 00:00:00 2001
+From: Kasra Panahi <kp@seas.upenn.edu>
+Date: Mon, 30 Nov 2026 11:36:08 -0500
+Subject: [PATCH] Revert "sched/fair: Commit to EEVDF" (part 2/4)
+
+Reverts upstream 5e963f2bd4654a202a8a05aa3a86cb0300b10e6c in part.
+Split for review: restore period, proportional slice and tick policy
+consumers after the tunables in part 1. Restore sched_nr_latency and its
+scaling update, spread accounting and both callers, the hrtick threshold,
+and sched_idle_cfs_rq with its forward declaration.
+
+Restore ALT_PERIOD, BASE_SLICE and EEVDF with their immediate consumers.
+Remove the unconditional minimum-granularity slice assignment: retain it
+only in the upstream inverse's EEVDF branch, with capped sched_slice in
+the other branch. EEVDF defaults on while this reversal is incomplete.
+
+Part 3 restores selection, last/skip buddies, yield and cache-hot policy,
+including LAST_BUDDY and selection/yield EEVDF gates. Part 4 restores
+wakeup preemption and its EEVDF gate, and audits the cumulative inverse.
+
+Conflicts fixed by hand: none in this subset. Hunks come from the saved
+actual conflicted inverse; split the declaration/scaling and feature
+hunks from the adjacent tunable and buddy changes. The fair.c wakeup
+conflict belongs to part 4. Keep 6.12 unified update_curr accounting,
+sched_ext, DL server and generic hooks unchanged.
+
+Plain-revert check: conflicts in kernel/sched/fair.c; partial reversal,
+wakeup conflict and selection/buddy changes deferred to parts 3 and 4.
+---
+ kernel/sched/fair.c     | 183 ++++++++++++++++++++++++++++++++++++----
+ kernel/sched/features.h |   5 ++
+ 2 files changed, 173 insertions(+), 15 deletions(-)
+
+diff --git a/kernel/sched/fair.c b/kernel/sched/fair.c
+index f0378d4fc50..8a7effb3b3e 100644
+--- a/kernel/sched/fair.c
++++ b/kernel/sched/fair.c
+@@ -100,6 +100,11 @@ static unsigned int normalized_sysctl_sched_min_granularity	= 750000ULL;
+  */
+ unsigned int sysctl_sched_idle_min_granularity			= 750000ULL;
+ 
++/*
++ * This value is kept at sysctl_sched_latency/sysctl_sched_min_granularity
++ */
++static unsigned int sched_nr_latency = 8;
++
+ /*
+  * After fork, child runs first. If set to 0 (default) then
+  * parent will (try to) run first.
+@@ -970,6 +975,9 @@ int sched_update_scaling(void)
+ {
+ 	unsigned int factor = get_update_sysctl_factor();
+ 
++	sched_nr_latency = DIV_ROUND_UP(sysctl_sched_latency,
++					sysctl_sched_min_granularity);
++
+ #define WRT_SYSCTL(name) \
+ 	(normalized_sysctl_##name = sysctl_##name / (factor))
+ 	WRT_SYSCTL(sched_min_granularity);
+@@ -982,6 +990,71 @@ int sched_update_scaling(void)
+ #endif
+ #endif
+ 
++/*
++ * The idea is to set a period in which each task runs once.
++ *
++ * When there are too many tasks (sched_nr_latency) we have to stretch
++ * this period because otherwise the slices get too small.
++ *
++ * p = (nr <= nl) ? l : l*nr/nl
++ */
++static u64 __sched_period(unsigned long nr_running)
++{
++	if (unlikely(nr_running > sched_nr_latency))
++		return nr_running * sysctl_sched_min_granularity;
++	else
++		return sysctl_sched_latency;
++}
++
++static bool sched_idle_cfs_rq(struct cfs_rq *cfs_rq);
++
++/*
++ * We calculate the wall-time slice from the period by taking a part
++ * proportional to the weight.
++ *
++ * s = p*P[w/rw]
++ */
++static u64 sched_slice(struct cfs_rq *cfs_rq, struct sched_entity *se)
++{
++	unsigned int nr_running = cfs_rq->nr_running;
++	struct sched_entity *init_se = se;
++	unsigned int min_gran;
++	u64 slice;
++
++	if (sched_feat(ALT_PERIOD))
++		nr_running = rq_of(cfs_rq)->cfs.h_nr_running;
++
++	slice = __sched_period(nr_running + !se->on_rq);
++
++	for_each_sched_entity(se) {
++		struct load_weight *load;
++		struct load_weight lw;
++		struct cfs_rq *qcfs_rq;
++
++		qcfs_rq = cfs_rq_of(se);
++		load = &qcfs_rq->load;
++
++		if (unlikely(!se->on_rq)) {
++			lw = qcfs_rq->load;
++
++			update_load_add(&lw, se->load.weight);
++			load = &lw;
++		}
++		slice = __calc_delta(slice, se->load.weight, load);
++	}
++
++	if (sched_feat(BASE_SLICE)) {
++		if (se_is_idle(init_se) && !sched_idle_cfs_rq(cfs_rq))
++			min_gran = sysctl_sched_idle_min_granularity;
++		else
++			min_gran = sysctl_sched_min_granularity;
++
++		slice = max_t(u64, slice, min_gran);
++	}
++
++	return slice;
++}
++
+ static void clear_buddies(struct cfs_rq *cfs_rq, struct sched_entity *se);
+ 
+ /*
+@@ -993,25 +1066,35 @@ static void update_deadline(struct cfs_rq *cfs_rq, struct sched_entity *se)
+ 	if ((s64)(se->vruntime - se->deadline) < 0)
+ 		return;
+ 
+-	/*
+-	 * For EEVDF the virtual time slope is determined by w_i (iow.
+-	 * nice) while the request time r_i is determined by
+-	 * sysctl_sched_min_granularity.
+-	 */
+-	se->slice = sysctl_sched_min_granularity;
++	if (sched_feat(EEVDF)) {
++		/*
++		 * For EEVDF the virtual time slope is determined by w_i (iow.
++		 * nice) while the request time r_i is determined by
++		 * sysctl_sched_min_granularity.
++		 */
++		se->slice = sysctl_sched_min_granularity;
++
++		/*
++		 * The task has consumed its request, reschedule.
++		 */
++		if (cfs_rq->nr_running > 1) {
++			resched_curr(rq_of(cfs_rq));
++			clear_buddies(cfs_rq, se);
++		}
++	} else {
++		/*
++		 * When many tasks blow up the sched_period; it is possible
++		 * that sched_slice() reports unusually large results (when
++		 * many tasks are very light for example). Therefore impose a
++		 * maximum.
++		 */
++		se->slice = min_t(u64, sched_slice(cfs_rq, se), sysctl_sched_latency);
++	}
+ 
+ 	/*
+ 	 * EEVDF: vd_i = ve_i + r_i / w_i
+ 	 */
+ 	se->deadline = se->vruntime + calc_delta_fair(se->slice, se);
+-
+-	/*
+-	 * The task has consumed its request, reschedule.
+-	 */
+-	if (cfs_rq->nr_running > 1) {
+-		resched_curr(rq_of(cfs_rq));
+-		clear_buddies(cfs_rq, se);
+-	}
+ }
+ 
+ #include "pelt.h"
+@@ -5100,6 +5183,19 @@ static inline void update_misfit_status(struct task_struct *p, struct rq *rq) {}
+ 
+ #endif /* CONFIG_SMP */
+ 
++static void check_spread(struct cfs_rq *cfs_rq, struct sched_entity *se)
++{
++#ifdef CONFIG_SCHED_DEBUG
++	s64 d = se->vruntime - cfs_rq->min_vruntime;
++
++	if (d < 0)
++		d = -d;
++
++	if (d > 3*sysctl_sched_latency)
++		schedstat_inc(cfs_rq->nr_spread_over);
++#endif
++}
++
+ static void
+ place_entity(struct cfs_rq *cfs_rq, struct sched_entity *se, int initial)
+ {
+@@ -5251,6 +5347,7 @@ enqueue_entity(struct cfs_rq *cfs_rq, struct sched_entity *se, int flags)
+ 
+ 	check_schedstat_required();
+ 	update_stats_enqueue_fair(cfs_rq, se, flags);
++	check_spread(cfs_rq, se);
+ 	if (!curr)
+ 		__enqueue_entity(cfs_rq, se);
+ 	se->on_rq = 1;
+@@ -5344,6 +5441,45 @@ dequeue_entity(struct cfs_rq *cfs_rq, struct sched_entity *se, int flags)
+ 		update_idle_cfs_rq_clock_pelt(cfs_rq);
+ }
+ 
++/*
++ * Preempt the current task with a newly woken task if needed:
++ */
++static void
++check_preempt_tick(struct cfs_rq *cfs_rq, struct sched_entity *curr)
++{
++	unsigned long delta_exec;
++	struct sched_entity *se;
++	s64 delta;
++
++	delta_exec = curr->sum_exec_runtime - curr->prev_sum_exec_runtime;
++	if (delta_exec > curr->slice) {
++		resched_curr(rq_of(cfs_rq));
++		/*
++		 * The current task ran long enough, ensure it doesn't get
++		 * re-elected due to buddy favours.
++		 */
++		clear_buddies(cfs_rq, curr);
++		return;
++	}
++
++	/*
++	 * Ensure that a task that missed wakeup preemption by a
++	 * narrow margin doesn't have to wait for a full slice.
++	 * This also mitigates buddy induced latencies under load.
++	 */
++	if (delta_exec < sysctl_sched_min_granularity)
++		return;
++
++	se = __pick_first_entity(cfs_rq);
++	delta = curr->vruntime - se->vruntime;
++
++	if (delta < 0)
++		return;
++
++	if (delta > curr->slice)
++		resched_curr(rq_of(cfs_rq));
++}
++
+ static void
+ set_next_entity(struct cfs_rq *cfs_rq, struct sched_entity *se)
+ {
+@@ -5417,6 +5553,8 @@ static void put_prev_entity(struct cfs_rq *cfs_rq, struct sched_entity *prev)
+ 	/* throttle cfs_rqs exceeding runtime */
+ 	check_cfs_rq_runtime(cfs_rq);
+ 
++	check_spread(cfs_rq, prev);
++
+ 	if (prev->on_rq) {
+ 		update_stats_wait_start_fair(cfs_rq, prev);
+ 		/* Put 'current' back into the tree. */
+@@ -5458,6 +5596,9 @@ entity_tick(struct cfs_rq *cfs_rq, struct sched_entity *curr, int queued)
+ 			hrtimer_active(&rq_of(cfs_rq)->hrtick_timer))
+ 		return;
+ #endif
++
++	if (!sched_feat(EEVDF) && cfs_rq->nr_running > 1)
++		check_preempt_tick(cfs_rq, curr);
+ }
+ 
+ 
+@@ -6597,7 +6738,8 @@ static void hrtick_update(struct rq *rq)
+ 	if (!hrtick_enabled_fair(rq) || curr->sched_class != &fair_sched_class)
+ 		return;
+ 
+-	hrtick_start_fair(rq, curr);
++	if (cfs_rq_of(&curr->se)->nr_running < sched_nr_latency)
++		hrtick_start_fair(rq, curr);
+ }
+ #else /* !CONFIG_SCHED_HRTICK */
+ static inline void
+@@ -6663,6 +6805,17 @@ static int sched_idle_rq(struct rq *rq)
+ 			rq->nr_running);
+ }
+ 
++/*
++ * Returns true if cfs_rq only has SCHED_IDLE entities enqueued. Note the use
++ * of idle_nr_running, which does not consider idle descendants of normal
++ * entities.
++ */
++static bool sched_idle_cfs_rq(struct cfs_rq *cfs_rq)
++{
++	return cfs_rq->nr_running &&
++		cfs_rq->nr_running == cfs_rq->idle_nr_running;
++}
++
+ #ifdef CONFIG_SMP
+ static int sched_idle_cpu(int cpu)
+ {
+diff --git a/kernel/sched/features.h b/kernel/sched/features.h
+index 6e32a1b48c7..b6d19205e17 100644
+--- a/kernel/sched/features.h
++++ b/kernel/sched/features.h
+@@ -84,3 +84,8 @@ SCHED_FEAT(WA_BIAS, true)
+ SCHED_FEAT(UTIL_EST, true)
+ 
+ SCHED_FEAT(LATENCY_WARN, false)
++
++SCHED_FEAT(ALT_PERIOD, true)
++SCHED_FEAT(BASE_SLICE, true)
++
++SCHED_FEAT(EEVDF, true)

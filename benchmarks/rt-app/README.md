@@ -58,3 +58,7 @@ save the numeric `pLoad` from `console.log` and reuse it as `calibration`
 under both kernels. Analysis and competing workloads come later.
 
 [Upstream configuration guide](https://github.com/scheduler-tools/rt-app/blob/d6f8be41107642fd6ab41bc1ab3bb01a486fd00e/doc/tutorial.txt).
+
+Dataset initialization accepts `--series 6.6|6.12` (default `6.6`). Boot a kernel
+from that series first; the saved plan pins both kernels and reboot entries to
+that series. Plans without this field retain the original 6.6 behavior.

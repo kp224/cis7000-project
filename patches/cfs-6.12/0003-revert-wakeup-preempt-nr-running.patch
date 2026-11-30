@@ -1,0 +1,26 @@
+From fbe39a4031c76908b439f02035c46f4bc5a1c7cf Mon Sep 17 00:00:00 2001
+From: Kasra Panahi <kasrapanahi2@gmail.com>
+Date: Sun, 29 Nov 2026 23:33:37 -0500
+Subject: [PATCH] Revert "sched/eevdf: Fix wakeup-preempt by checking
+ cfs_rq->nr_running"
+
+Reverts upstream d4ac164bde7a12ec0a238a7ead5aa26819bbb1c1.
+Restore the rq->nr_running check ahead of the later PREEMPT_SHORT revert.
+Conflicts fixed by hand: None.
+---
+ kernel/sched/fair.c | 2 +-
+ 1 file changed, 1 insertion(+), 1 deletion(-)
+
+diff --git a/kernel/sched/fair.c b/kernel/sched/fair.c
+index eb11a428c0d..ad3a34d03ac 100644
+--- a/kernel/sched/fair.c
++++ b/kernel/sched/fair.c
+@@ -1247,7 +1247,7 @@ static void update_curr(struct cfs_rq *cfs_rq)
+ 
+ 	account_cfs_rq_runtime(cfs_rq, delta_exec);
+ 
+-	if (cfs_rq->nr_running == 1)
++	if (rq->nr_running == 1)
+ 		return;
+ 
+ 	if (resched || did_preempt_short(cfs_rq, curr)) {

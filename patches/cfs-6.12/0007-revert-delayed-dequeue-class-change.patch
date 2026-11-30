@@ -1,0 +1,65 @@
+From 32d6e811801525915776b3098f747a7d3c3185af Mon Sep 17 00:00:00 2001
+From: Kasra Panahi <kasrapanahi2@gmail.com>
+Date: Sun, 29 Nov 2026 23:41:47 -0500
+Subject: [PATCH] Revert "sched/fair: Properly deactivate sched_delayed task
+ upon class change"
+
+Reverts upstream 75b6499024a6c1a4ef0288f280534a5c54269076.
+Restore inline delayed-dequeue cleanup and remove class-change task blocking.
+Conflicts fixed by hand: None.
+---
+ kernel/sched/fair.c | 25 ++++++++-----------------
+ 1 file changed, 8 insertions(+), 17 deletions(-)
+
+diff --git a/kernel/sched/fair.c b/kernel/sched/fair.c
+index 2a8c34b9b4c..0a0658804cd 100644
+--- a/kernel/sched/fair.c
++++ b/kernel/sched/fair.c
+@@ -5465,13 +5465,6 @@ static void clear_buddies(struct cfs_rq *cfs_rq, struct sched_entity *se)
+ 
+ static __always_inline void return_cfs_rq_runtime(struct cfs_rq *cfs_rq);
+ 
+-static inline void finish_delayed_dequeue_entity(struct sched_entity *se)
+-{
+-	se->sched_delayed = 0;
+-	if (sched_feat(DELAY_ZERO) && se->vlag > 0)
+-		se->vlag = 0;
+-}
+-
+ static bool
+ dequeue_entity(struct cfs_rq *cfs_rq, struct sched_entity *se, int flags)
+ {
+@@ -5547,8 +5540,11 @@ dequeue_entity(struct cfs_rq *cfs_rq, struct sched_entity *se, int flags)
+ 	if ((flags & (DEQUEUE_SAVE | DEQUEUE_MOVE)) != DEQUEUE_SAVE)
+ 		update_min_vruntime(cfs_rq);
+ 
+-	if (flags & DEQUEUE_DELAYED)
+-		finish_delayed_dequeue_entity(se);
++	if (flags & DEQUEUE_DELAYED) {
++		se->sched_delayed = 0;
++		if (sched_feat(DELAY_ZERO) && se->vlag > 0)
++			se->vlag = 0;
++	}
+ 
+ 	if (cfs_rq->nr_running == 0)
+ 		update_idle_cfs_rq_clock_pelt(cfs_rq);
+@@ -13177,16 +13173,11 @@ static void switched_from_fair(struct rq *rq, struct task_struct *p)
+ 	 * and we cannot use DEQUEUE_DELAYED.
+ 	 */
+ 	if (p->se.sched_delayed) {
+-		/* First, dequeue it from its new class' structures */
+ 		dequeue_task(rq, p, DEQUEUE_NOCLOCK | DEQUEUE_SLEEP);
+-		/*
+-		 * Now, clean up the fair_sched_class side of things
+-		 * related to sched_delayed being true and that wasn't done
+-		 * due to the generic dequeue not using DEQUEUE_DELAYED.
+-		 */
+-		finish_delayed_dequeue_entity(&p->se);
++		p->se.sched_delayed = 0;
+ 		p->se.rel_deadline = 0;
+-		__block_task(rq, p);
++		if (sched_feat(DELAY_ZERO) && p->se.vlag > 0)
++			p->se.vlag = 0;
+ 	}
+ }
+ 

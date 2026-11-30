@@ -1,0 +1,115 @@
+From 3f0de402953f520fd8fe482363bb597ebbd957bc Mon Sep 17 00:00:00 2001
+From: Kasra Panahi <kasrapanahi2@gmail.com>
+Date: Sun, 29 Nov 2026 23:53:01 -0500
+Subject: [PATCH] Revert "sched/fair: Avoid re-setting virtual deadline on
+ 'migrations'"
+
+Reverts upstream 82e9d0456e06cebe2c89f3c73cdbc9e3805e9437.
+Remove relative-deadline preservation and PLACE_REL_DEADLINE, including
+switched_from_fair() cleanup; restore the sched_entity field types.
+Conflicts fixed by hand: None.
+---
+ include/linux/sched.h   |  6 ++----
+ kernel/sched/fair.c     | 23 +++++------------------
+ kernel/sched/features.h |  4 ----
+ 3 files changed, 7 insertions(+), 26 deletions(-)
+
+diff --git a/include/linux/sched.h b/include/linux/sched.h
+index 38e0f0dd3dc..dd7ae3b66ff 100644
+--- a/include/linux/sched.h
++++ b/include/linux/sched.h
+@@ -546,10 +546,8 @@ struct sched_entity {
+ 	u64				min_vruntime;
+ 
+ 	struct list_head		group_node;
+-	unsigned char			on_rq;
+-	unsigned char			sched_delayed;
+-	unsigned char			rel_deadline;
+-					/* hole */
++	unsigned int			on_rq;
++	unsigned int			sched_delayed;
+ 
+ 	u64				exec_start;
+ 	u64				sum_exec_runtime;
+diff --git a/kernel/sched/fair.c b/kernel/sched/fair.c
+index f6042139044..21492d93bd0 100644
+--- a/kernel/sched/fair.c
++++ b/kernel/sched/fair.c
+@@ -5279,12 +5279,6 @@ place_entity(struct cfs_rq *cfs_rq, struct sched_entity *se, int flags)
+ 
+ 	se->vruntime = vruntime - lag;
+ 
+-	if (sched_feat(PLACE_REL_DEADLINE) && se->rel_deadline) {
+-		se->deadline += se->vruntime;
+-		se->rel_deadline = 0;
+-		return;
+-	}
+-
+ 	/*
+ 	 * When joining the competition; the existing tasks will be,
+ 	 * on average, halfway through their slice, as such start tasks
+@@ -5397,24 +5391,23 @@ static __always_inline void return_cfs_rq_runtime(struct cfs_rq *cfs_rq);
+ static bool
+ dequeue_entity(struct cfs_rq *cfs_rq, struct sched_entity *se, int flags)
+ {
+-	bool sleep = flags & DEQUEUE_SLEEP;
+-
+ 	update_curr(cfs_rq);
+ 
+ 	if (flags & DEQUEUE_DELAYED) {
+ 		SCHED_WARN_ON(!se->sched_delayed);
+ 	} else {
+-		bool delay = sleep;
++		bool sleep = flags & DEQUEUE_SLEEP;
++
+ 		/*
+ 		 * DELAY_DEQUEUE relies on spurious wakeups, special task
+ 		 * states must not suffer spurious wakeups, excempt them.
+ 		 */
+ 		if (flags & DEQUEUE_SPECIAL)
+-			delay = false;
++			sleep = false;
+ 
+-		SCHED_WARN_ON(delay && se->sched_delayed);
++		SCHED_WARN_ON(sleep && se->sched_delayed);
+ 
+-		if (sched_feat(DELAY_DEQUEUE) && delay &&
++		if (sched_feat(DELAY_DEQUEUE) && sleep &&
+ 		    !entity_eligible(cfs_rq, se)) {
+ 			if (cfs_rq->next == se)
+ 				cfs_rq->next = NULL;
+@@ -5445,11 +5438,6 @@ dequeue_entity(struct cfs_rq *cfs_rq, struct sched_entity *se, int flags)
+ 	clear_buddies(cfs_rq, se);
+ 
+ 	update_entity_lag(cfs_rq, se);
+-	if (sched_feat(PLACE_REL_DEADLINE) && !sleep) {
+-		se->deadline -= se->vruntime;
+-		se->rel_deadline = 1;
+-	}
+-
+ 	if (se != cfs_rq->curr)
+ 		__dequeue_entity(cfs_rq, se);
+ 	se->on_rq = 0;
+@@ -13070,7 +13058,6 @@ static void switched_from_fair(struct rq *rq, struct task_struct *p)
+ 	if (p->se.sched_delayed) {
+ 		dequeue_task(rq, p, DEQUEUE_NOCLOCK | DEQUEUE_SLEEP);
+ 		p->se.sched_delayed = 0;
+-		p->se.rel_deadline = 0;
+ 		if (sched_feat(DELAY_ZERO) && p->se.vlag > 0)
+ 			p->se.vlag = 0;
+ 	}
+diff --git a/kernel/sched/features.h b/kernel/sched/features.h
+index caa4d7221d5..7fdeb557618 100644
+--- a/kernel/sched/features.h
++++ b/kernel/sched/features.h
+@@ -9,10 +9,6 @@ SCHED_FEAT(PLACE_LAG, true)
+  * Give new tasks half a slice to ease into the competition.
+  */
+ SCHED_FEAT(PLACE_DEADLINE_INITIAL, true)
+-/*
+- * Preserve relative virtual deadline on 'migration'.
+- */
+-SCHED_FEAT(PLACE_REL_DEADLINE, true)
+ /*
+  * Inhibit (wakeup) preemption until the current task has either matched the
+  * 0-lag point or until is has exhausted it's slice.

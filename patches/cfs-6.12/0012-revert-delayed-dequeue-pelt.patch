@@ -1,0 +1,58 @@
+From ad3e09429d51c4b52b07990712cdac1f2704eb24 Mon Sep 17 00:00:00 2001
+From: Kasra Panahi <kasrapanahi2@gmail.com>
+Date: Sun, 29 Nov 2026 23:54:48 -0500
+Subject: [PATCH] Revert "sched/eevdf: Fixup PELT vs DELAYED_DEQUEUE"
+
+Reverts upstream fc1892becd5672f52329a75c73117b60ac7841b7.
+Remove delayed-dequeue PELT updates and restore runnable accounting for
+queued entities irrespective of sched_delayed.
+Conflicts fixed by hand: None.
+---
+ kernel/sched/fair.c  | 2 --
+ kernel/sched/sched.h | 6 ------
+ 2 files changed, 8 deletions(-)
+
+diff --git a/kernel/sched/fair.c b/kernel/sched/fair.c
+index 21492d93bd0..5f470fddd80 100644
+--- a/kernel/sched/fair.c
++++ b/kernel/sched/fair.c
+@@ -5411,7 +5411,6 @@ dequeue_entity(struct cfs_rq *cfs_rq, struct sched_entity *se, int flags)
+ 		    !entity_eligible(cfs_rq, se)) {
+ 			if (cfs_rq->next == se)
+ 				cfs_rq->next = NULL;
+-			update_load_avg(cfs_rq, se, 0);
+ 			se->sched_delayed = 1;
+ 			return false;
+ 		}
+@@ -6851,7 +6850,6 @@ requeue_delayed_entity(struct sched_entity *se)
+ 		}
+ 	}
+ 
+-	update_load_avg(cfs_rq, se, 0);
+ 	se->sched_delayed = 0;
+ }
+ 
+diff --git a/kernel/sched/sched.h b/kernel/sched/sched.h
+index 4c2a67e80b6..74a64564ba0 100644
+--- a/kernel/sched/sched.h
++++ b/kernel/sched/sched.h
+@@ -904,9 +904,6 @@ static inline void se_update_runnable(struct sched_entity *se)
+ 
+ static inline long se_runnable(struct sched_entity *se)
+ {
+-	if (se->sched_delayed)
+-		return false;
+-
+ 	if (entity_is_task(se))
+ 		return !!se->on_rq;
+ 	else
+@@ -921,9 +918,6 @@ static inline void se_update_runnable(struct sched_entity *se) { }
+ 
+ static inline long se_runnable(struct sched_entity *se)
+ {
+-	if (se->sched_delayed)
+-		return false;
+-
+ 	return !!se->on_rq;
+ }
+ 

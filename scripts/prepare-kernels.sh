@@ -4,9 +4,15 @@
 set -euo pipefail
 
 project_root=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)
-source "$project_root/configs/kernel-source.env"
+SERIES=${SERIES:-6.6}
+case "$SERIES" in
+    6.6) suffix=; cfs_suffix=; source_env=kernel-source.env ;;
+    6.12) suffix=-6.12; cfs_suffix=-6.12-build; source_env=kernel-source-6.12.env ;;
+    *) echo "Unsupported SERIES: $SERIES (expected 6.6 or 6.12)." >&2; exit 1 ;;
+esac
+source "$project_root/configs/$source_env"
 
-checkouts=("$project_root/work/linux-eevdf" "$project_root/work/linux-cfs")
+checkouts=("$project_root/work/linux-eevdf$suffix" "$project_root/work/linux-cfs$cfs_suffix")
 scheduler_paths=(
     /Documentation/scheduler/sched-design-CFS.rst
     /include/linux/sched.h

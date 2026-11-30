@@ -1,0 +1,343 @@
+From 4ab37fe743c39ec542822a35a4631a742b5f1d42 Mon Sep 17 00:00:00 2001
+From: Kasra Panahi <kasra@seas.upenn.edu>
+Date: Mon, 30 Nov 2026 13:17:27 -0500
+Subject: [PATCH] Revert "sched/fair: Implement an EEVDF-like scheduling
+ policy" (part a)
+
+Reverts upstream 147f3efaa24182a21706bca15eab2f3f4630b5fe, part 0045a.
+Split the large inverse into independently compiling selection/runtime and
+state/bookkeeping changes for review. Restore CFS selection, capped tick
+budgets, sched_slice hrtick/core/RR budgets and classic yield/preemption.
+Remove pick_eevdf, fold its private pick_cfs peer into pick_next_entity,
+and remove update_deadline and the EEVDF feature.
+
+Deferred to 0045b: deadline fields/init, eligibility/debug, augmented tree,
+lag clamp simplification, placement/reweight deadline math and scaling.
+Keep update_entity_lag and its sched.h prototype until 0046.
+
+Conflicts fixed by hand: kernel/sched/fair.c/check_preempt_wakeup_fair:
+retain the 6.12 normal-policy and hierarchy guards and restore the direct
+update_curr(cfs_rq_of(se)) call. Other selected hunks use plain-revert text
+unchanged. Remaining lag/placement and sched.h eligibility conflicts are
+deferred to 0045b. Keep 6.12 accounting, DL server, sched_ext and core hooks.
+Intermediate split is compile-only, not a boot candidate.
+
+Plain-revert check: conflicts in kernel/sched/fair.c, kernel/sched/sched.h;
+partial reversal deliberately defers state/bookkeeping to 0045b.
+---
+ kernel/sched/fair.c     | 195 ++++++----------------------------------
+ kernel/sched/features.h |   2 -
+ 2 files changed, 26 insertions(+), 171 deletions(-)
+
+diff --git a/kernel/sched/fair.c b/kernel/sched/fair.c
+index 5f61158a460..68a82bb01f2 100644
+--- a/kernel/sched/fair.c
++++ b/kernel/sched/fair.c
+@@ -889,97 +889,6 @@ static struct sched_entity *__pick_next_entity(struct sched_entity *se)
+ 	return __node_2_se(next);
+ }
+ 
+-static struct sched_entity *pick_cfs(struct cfs_rq *cfs_rq, struct sched_entity *curr)
+-{
+-	struct sched_entity *left = __pick_first_entity(cfs_rq);
+-
+-	/*
+-	 * If curr is set we have to see if its left of the leftmost entity
+-	 * still in the tree, provided there was anything in the tree at all.
+-	 */
+-	if (!left || (curr && entity_before(curr, left)))
+-		left = curr;
+-
+-	return left;
+-}
+-
+-/*
+- * Earliest Eligible Virtual Deadline First
+- *
+- * In order to provide latency guarantees for different request sizes
+- * EEVDF selects the best runnable task from two criteria:
+- *
+- *  1) the task must be eligible (must be owed service)
+- *
+- *  2) from those tasks that meet 1), we select the one
+- *     with the earliest virtual deadline.
+- *
+- * We can do this in O(log n) time due to an augmented RB-tree. The
+- * tree keeps the entries sorted on service, but also functions as a
+- * heap based on the deadline by keeping:
+- *
+- *  se->min_deadline = min(se->deadline, se->{left,right}->min_deadline)
+- *
+- * Which allows an EDF like search on (sub)trees.
+- */
+-static struct sched_entity *pick_eevdf(struct cfs_rq *cfs_rq)
+-{
+-	struct rb_node *node = cfs_rq->tasks_timeline.rb_root.rb_node;
+-	struct sched_entity *curr = cfs_rq->curr;
+-	struct sched_entity *best = NULL;
+-
+-	if (curr && (!curr->on_rq || !entity_eligible(cfs_rq, curr)))
+-		curr = NULL;
+-
+-	while (node) {
+-		struct sched_entity *se = __node_2_se(node);
+-
+-		/*
+-		 * If this entity is not eligible, try the left subtree.
+-		 */
+-		if (!entity_eligible(cfs_rq, se)) {
+-			node = node->rb_left;
+-			continue;
+-		}
+-
+-		/*
+-		 * If this entity has an earlier deadline than the previous
+-		 * best, take this one. If it also has the earliest deadline
+-		 * of its subtree, we're done.
+-		 */
+-		if (!best || deadline_gt(deadline, best, se)) {
+-			best = se;
+-			if (best->deadline == best->min_deadline)
+-				break;
+-		}
+-
+-		/*
+-		 * If the earlest deadline in this subtree is in the fully
+-		 * eligible left half of our space, go there.
+-		 */
+-		if (node->rb_left &&
+-		    __node_2_se(node->rb_left)->min_deadline == se->min_deadline) {
+-			node = node->rb_left;
+-			continue;
+-		}
+-
+-		node = node->rb_right;
+-	}
+-
+-	if (!best || (curr && deadline_gt(deadline, best, curr)))
+-		best = curr;
+-
+-	if (unlikely(!best)) {
+-		struct sched_entity *left = __pick_first_entity(cfs_rq);
+-		if (left) {
+-			pr_err("EEVDF scheduling fail, picking leftmost\n");
+-			return left;
+-		}
+-	}
+-
+-	return best;
+-}
+-
+ #ifdef CONFIG_SCHED_DEBUG
+ struct sched_entity *__pick_last_entity(struct cfs_rq *cfs_rq)
+ {
+@@ -1079,48 +988,6 @@ static u64 sched_slice(struct cfs_rq *cfs_rq, struct sched_entity *se)
+ 	return slice;
+ }
+ 
+-static void clear_buddies(struct cfs_rq *cfs_rq, struct sched_entity *se);
+-
+-/*
+- * XXX: strictly: vd_i += N*r_i/w_i such that: vd_i > ve_i
+- * this is probably good enough.
+- */
+-static void update_deadline(struct cfs_rq *cfs_rq, struct sched_entity *se)
+-{
+-	if ((s64)(se->vruntime - se->deadline) < 0)
+-		return;
+-
+-	if (sched_feat(EEVDF)) {
+-		/*
+-		 * For EEVDF the virtual time slope is determined by w_i (iow.
+-		 * nice) while the request time r_i is determined by
+-		 * sysctl_sched_min_granularity.
+-		 */
+-		se->slice = sysctl_sched_min_granularity;
+-
+-		/*
+-		 * The task has consumed its request, reschedule.
+-		 */
+-		if (cfs_rq->nr_running > 1) {
+-			resched_curr(rq_of(cfs_rq));
+-			clear_buddies(cfs_rq, se);
+-		}
+-	} else {
+-		/*
+-		 * When many tasks blow up the sched_period; it is possible
+-		 * that sched_slice() reports unusually large results (when
+-		 * many tasks are very light for example). Therefore impose a
+-		 * maximum.
+-		 */
+-		se->slice = min_t(u64, sched_slice(cfs_rq, se), sysctl_sched_latency);
+-	}
+-
+-	/*
+-	 * EEVDF: vd_i = ve_i + r_i / w_i
+-	 */
+-	se->deadline = se->vruntime + calc_delta_fair(se->slice, se);
+-}
+-
+ #include "pelt.h"
+ #ifdef CONFIG_SMP
+ 
+@@ -1288,7 +1155,6 @@ static void update_curr(struct cfs_rq *cfs_rq)
+ 		return;
+ 
+ 	curr->vruntime += calc_delta_fair(delta_exec, curr);
+-	update_deadline(cfs_rq, curr);
+ 	update_min_vruntime(cfs_rq);
+ 
+ 	if (entity_is_task(curr)) {
+@@ -5596,12 +5462,19 @@ dequeue_entity(struct cfs_rq *cfs_rq, struct sched_entity *se, int flags)
+ static void
+ check_preempt_tick(struct cfs_rq *cfs_rq, struct sched_entity *curr)
+ {
+-	unsigned long delta_exec;
++	unsigned long ideal_runtime, delta_exec;
+ 	struct sched_entity *se;
+ 	s64 delta;
+ 
++	/*
++	 * When many tasks blow up the sched_period; it is possible that
++	 * sched_slice() reports unusually large results (when many tasks are
++	 * very light for example). Therefore impose a maximum.
++	 */
++	ideal_runtime = min_t(u64, sched_slice(cfs_rq, curr), sysctl_sched_latency);
++
+ 	delta_exec = curr->sum_exec_runtime - curr->prev_sum_exec_runtime;
+-	if (delta_exec > curr->slice) {
++	if (delta_exec > ideal_runtime) {
+ 		resched_curr(rq_of(cfs_rq));
+ 		/*
+ 		 * The current task ran long enough, ensure it doesn't get
+@@ -5625,7 +5498,7 @@ check_preempt_tick(struct cfs_rq *cfs_rq, struct sched_entity *curr)
+ 	if (delta < 0)
+ 		return;
+ 
+-	if (delta > curr->slice)
++	if (delta > ideal_runtime)
+ 		resched_curr(rq_of(cfs_rq));
+ }
+ 
+@@ -5681,20 +5554,17 @@ wakeup_preempt_entity(struct sched_entity *curr, struct sched_entity *se);
+ static struct sched_entity *
+ pick_next_entity(struct cfs_rq *cfs_rq, struct sched_entity *curr)
+ {
+-	struct sched_entity *left, *se;
+-
+-	if (sched_feat(EEVDF)) {
+-		/*
+-		 * Enabling NEXT_BUDDY will affect latency but not fairness.
+-		 */
+-		if (sched_feat(NEXT_BUDDY) &&
+-		    cfs_rq->next && entity_eligible(cfs_rq, cfs_rq->next))
+-			return cfs_rq->next;
++	struct sched_entity *left = __pick_first_entity(cfs_rq);
++	struct sched_entity *se;
+ 
+-		return pick_eevdf(cfs_rq);
+-	}
++	/*
++	 * If curr is set we have to see if its left of the leftmost entity
++	 * still in the tree, provided there was anything in the tree at all.
++	 */
++	if (!left || (curr && entity_before(curr, left)))
++		left = curr;
+ 
+-	se = left = pick_cfs(cfs_rq, curr);
++	se = left; /* ideally we run the leftmost entity */
+ 
+ 	/*
+ 	 * Avoid running the skip buddy, if running something else can
+@@ -5788,7 +5658,7 @@ entity_tick(struct cfs_rq *cfs_rq, struct sched_entity *curr, int queued)
+ 		return;
+ #endif
+ 
+-	if (!sched_feat(EEVDF) && cfs_rq->nr_running > 1)
++	if (cfs_rq->nr_running > 1)
+ 		check_preempt_tick(cfs_rq, curr);
+ }
+ 
+@@ -6900,12 +6770,13 @@ static inline void sched_fair_update_stop_tick(struct rq *rq, struct task_struct
+ static void hrtick_start_fair(struct rq *rq, struct task_struct *p)
+ {
+ 	struct sched_entity *se = &p->se;
++	struct cfs_rq *cfs_rq = cfs_rq_of(se);
+ 
+ 	SCHED_WARN_ON(task_rq(p) != rq);
+ 
+ 	if (rq->cfs.h_nr_running > 1) {
++		u64 slice = sched_slice(cfs_rq, se);
+ 		u64 ran = se->sum_exec_runtime - se->prev_sum_exec_runtime;
+-		u64 slice = se->slice;
+ 		s64 delta = slice - ran;
+ 
+ 		if (delta < 0) {
+@@ -8895,19 +8766,7 @@ static void check_preempt_wakeup_fair(struct rq *rq, struct task_struct *p, int
+ 	if (unlikely(!normal_policy(p->policy)))
+ 		return;
+ 
+-	cfs_rq = cfs_rq_of(se);
+-	update_curr(cfs_rq);
+-
+-	if (sched_feat(EEVDF)) {
+-		/*
+-		 * XXX pick_eevdf(cfs_rq) != se ?
+-		 */
+-		if (pick_eevdf(cfs_rq) == pse)
+-			goto preempt;
+-
+-		return;
+-	}
+-
++	update_curr(cfs_rq_of(se));
+ 	if (wakeup_preempt_entity(se, pse) == 1) {
+ 		/*
+ 		 * Bias pick_next to pick the sched entity that is
+@@ -9116,7 +8975,7 @@ static void yield_task_fair(struct rq *rq)
+ 
+ 	clear_buddies(cfs_rq, se);
+ 
+-	if (sched_feat(EEVDF) || curr->policy != SCHED_BATCH) {
++	if (curr->policy != SCHED_BATCH) {
+ 		update_rq_clock(rq);
+ 		/*
+ 		 * Update run-time statistics of the 'current'.
+@@ -9129,8 +8988,6 @@ static void yield_task_fair(struct rq *rq)
+ 		 */
+ 		rq_clock_skip_update(rq);
+ 	}
+-	if (sched_feat(EEVDF))
+-		se->deadline += calc_delta_fair(se->slice, se);
+ 
+ 	set_skip_buddy(se);
+ }
+@@ -13019,8 +12876,8 @@ static void rq_offline_fair(struct rq *rq)
+ static inline bool
+ __entity_slice_used(struct sched_entity *se, int min_nr_tasks)
+ {
++	u64 slice = sched_slice(cfs_rq_of(se), se);
+ 	u64 rtime = se->sum_exec_runtime - se->prev_sum_exec_runtime;
+-	u64 slice = se->slice;
+ 
+ 	return (rtime * min_nr_tasks > slice);
+ }
+@@ -13722,7 +13579,7 @@ static unsigned int get_rr_interval_fair(struct rq *rq, struct task_struct *task
+ 	 * idle runqueue:
+ 	 */
+ 	if (rq->cfs.load.weight)
+-		rr_interval = NS_TO_JIFFIES(se->slice);
++		rr_interval = NS_TO_JIFFIES(sched_slice(cfs_rq_of(se), se));
+ 
+ 	return rr_interval;
+ }
+diff --git a/kernel/sched/features.h b/kernel/sched/features.h
+index e54e3aff87f..47209c45205 100644
+--- a/kernel/sched/features.h
++++ b/kernel/sched/features.h
+@@ -102,5 +102,3 @@ SCHED_FEAT(LATENCY_WARN, false)
+ 
+ SCHED_FEAT(ALT_PERIOD, true)
+ SCHED_FEAT(BASE_SLICE, true)
+-
+-SCHED_FEAT(EEVDF, true)
