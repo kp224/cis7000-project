@@ -10,8 +10,18 @@ slices or delayed dequeue, or when it removes CFS-only state. Everything else
 (load balancing, NUMA, PELT, uclamp, renames, sched_ext, dl_server) is kept
 and only adapted where the reversals conflict with it.
 
-Newest first. Reversal order follows this list, then the 17 commits in
-`patches/cfs-6.6/series`.
+The tables group commits by topic. Reversal order is upstream history,
+newest first (`git rev-list --topo-order v6.6..v6.12`), then the 17 commits in
+`patches/cfs-6.6/series`:
+
+1. `b55945c500c` 2. `98442f0ccd8` 3. `d4ac164bde7` 4. `9b5ce1a37e9`
+5. `2cab4bd024d` 6. `729288bc685` 7. `75b6499024a` 8. `aef6987d895`
+9. `857b158dc5e` 10. `85e511df3ce` 11. `82e9d0456e0` 12. `fc1892becd5`
+13. `54a58a78779` 14. `152e11f6df2` 15. `781773e3b68` 16. `f12e148892e`
+17. `2e0199df252` 18. `c97f54fe6d0` 19. `949090eaf0a` 20. `f25b7b32b0d`
+21. `2c2d9624697` 22. `c40dd90ac04` 23. `1560d1f6eb6` 24. `afae8002b4f`
+25. `11b1b8bc2b9` 26. `fbb66ce0b1d` 27. `5068d84054b` 28. `ee4373dc902`
+29. `2227a957e1d` 30. `eab03c23c2a` 31. `4c456c9ad33` 32. `17e7170645e`
 
 ## To reverse (32)
 
