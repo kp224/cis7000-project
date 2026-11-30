@@ -1,0 +1,73 @@
+From fafd51f96fdaa99445481836e4b22ee6ca112f3b Mon Sep 17 00:00:00 2001
+From: Kasra Panahi <kasrapanahi2@gmail.com>
+Date: Mon, 30 Nov 2026 01:23:07 -0500
+Subject: [PATCH] Revert "sched/debug: Remove the
+ /proc/sys/kernel/sched_child_runs_first sysctl"
+
+Reverts upstream 17e7170645e34c519443ba63895264bbdee7beee.
+Restore the child-runs-first sysctl, declaration, and scheduler debug output.
+Conflicts fixed by hand: None.
+
+Plain-revert check: identical.
+---
+ kernel/sched/debug.c |  1 +
+ kernel/sched/fair.c  | 13 +++++++++++++
+ kernel/sched/sched.h |  2 ++
+ 3 files changed, 16 insertions(+)
+
+diff --git a/kernel/sched/debug.c b/kernel/sched/debug.c
+index b9de6e3edff..b02c371d352 100644
+--- a/kernel/sched/debug.c
++++ b/kernel/sched/debug.c
+@@ -1023,6 +1023,7 @@ static void sched_debug_header(struct seq_file *m)
+ #define PN(x) \
+ 	SEQ_printf(m, "  .%-40s: %Ld.%06ld\n", #x, SPLIT_NS(x))
+ 	PN(sysctl_sched_base_slice);
++	P(sysctl_sched_child_runs_first);
+ 	P(sysctl_sched_features);
+ #undef PN
+ #undef P
+diff --git a/kernel/sched/fair.c b/kernel/sched/fair.c
+index a9f465439af..c7ca584edb6 100644
+--- a/kernel/sched/fair.c
++++ b/kernel/sched/fair.c
+@@ -76,6 +76,12 @@ unsigned int sysctl_sched_tunable_scaling = SCHED_TUNABLESCALING_LOG;
+ unsigned int sysctl_sched_base_slice			= 750000ULL;
+ static unsigned int normalized_sysctl_sched_base_slice	= 750000ULL;
+ 
++/*
++ * After fork, child runs first. If set to 0 (default) then
++ * parent will (try to) run first.
++ */
++unsigned int sysctl_sched_child_runs_first __read_mostly;
++
+ const_debug unsigned int sysctl_sched_migration_cost	= 500000UL;
+ 
+ static int __init setup_sched_thermal_decay_shift(char *str)
+@@ -131,6 +137,13 @@ static unsigned int sysctl_numa_balancing_promote_rate_limit = 65536;
+ 
+ #ifdef CONFIG_SYSCTL
+ static struct ctl_table sched_fair_sysctls[] = {
++	{
++		.procname       = "sched_child_runs_first",
++		.data           = &sysctl_sched_child_runs_first,
++		.maxlen         = sizeof(unsigned int),
++		.mode           = 0644,
++		.proc_handler   = proc_dointvec,
++	},
+ #ifdef CONFIG_CFS_BANDWIDTH
+ 	{
+ 		.procname       = "sched_cfs_bandwidth_slice_us",
+diff --git a/kernel/sched/sched.h b/kernel/sched/sched.h
+index f4f6297fe08..f31456a9916 100644
+--- a/kernel/sched/sched.h
++++ b/kernel/sched/sched.h
+@@ -106,6 +106,8 @@ extern __read_mostly int scheduler_running;
+ extern unsigned long calc_load_update;
+ extern atomic_long_t calc_load_tasks;
+ 
++extern unsigned int sysctl_sched_child_runs_first;
++
+ extern void calc_global_load_tick(struct rq *this_rq);
+ extern long calc_load_fold_active(struct rq *this_rq, long adjust);
+ 
