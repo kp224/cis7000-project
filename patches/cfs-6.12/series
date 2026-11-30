@@ -48,3 +48,4 @@
 0045a-restore-cfs-selection-budgets.patch
 0045b-remove-deadline-state.patch
 0046-remove-eevdf-lag.patch
+0047-cfs-initial-debit.patch
