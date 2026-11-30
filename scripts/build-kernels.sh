@@ -8,13 +8,10 @@ source "$project_root/configs/kernel-source.env"
 }
 jobs=${JOBS:-8}
 [[ $jobs =~ ^[1-9][0-9]*$ ]] || { echo 'JOBS must be positive.' >&2; exit 1; }
-# Keep m510 as the default; select the additional model explicitly.
+# The project now uses one hardware type for every fresh dataset.
 node_type=${NODE_TYPE:-m510}
-case "$node_type" in
-    m510) drivers=(BLK_DEV_NVME MLX4_EN) ;;
-    c6525-25g) drivers=(SATA_AHCI SCSI BLK_DEV_SD MLX5_CORE MLX5_CORE_EN) ;;
-    *) echo "Unsupported NODE_TYPE: $node_type" >&2; exit 1 ;;
-esac
+[[ "$node_type" == m510 ]] || { echo 'This project requires an m510 node.' >&2; exit 1; }
+drivers=(BLK_DEV_NVME MLX4_EN)
 common="$project_root/work/kernel-config"
 results="$project_root/results/cloudlab-build"
 mkdir -p "$common" "$results"
