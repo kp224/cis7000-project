@@ -1,0 +1,98 @@
+# v6.6..v6.12 commits that build on EEVDF
+
+Base: upstream `v6.12`, commit `adc218676eef25575469234709c2d87185ca223a`.
+Reference: `v6.5`, commit `2dde18cd1d8fac735875f2e4987f11817cc0bc2c`.
+
+Scope: the 282 non-merge commits in `v6.6..v6.12` that touch
+`kernel/sched/{fair.c,features.h,sched.h,debug.c,core.c}`. A commit is listed
+when its subject, message or `Fixes:` tag ties it to EEVDF, lag, deadlines,
+slices or delayed dequeue, or when it removes CFS-only state. Everything else
+(load balancing, NUMA, PELT, uclamp, renames, sched_ext, dl_server) is kept
+and only adapted where the reversals conflict with it.
+
+Newest first. Reversal order follows this list, then the 17 commits in
+`patches/cfs-6.6/series`.
+
+## To reverse (32)
+
+### Delayed dequeue, fair-class side (11)
+
+| Commit | Subject |
+| --- | --- |
+| `b55945c500c` | Fix pick_next_task_fair() vs try_to_wake_up() race (fair.c part) |
+| `98442f0ccd8` | Fix delayed_dequeue vs switched_from_fair() |
+| `9b5ce1a37e9` | Fix sched_delayed vs cfs_bandwidth |
+| `729288bc685` | Fix util_est accounting for DELAY_DEQUEUE |
+| `75b6499024a` | Properly deactivate sched_delayed task upon class change |
+| `fc1892becd5` | Fixup PELT vs DELAYED_DEQUEUE |
+| `54a58a78779` | Implement DELAY_ZERO |
+| `152e11f6df2` | Implement delayed dequeue |
+| `781773e3b68` | Implement ENQUEUE_DELAYED |
+| `f12e148892e` | Prepare pick_next_task() for delayed dequeue |
+| `2e0199df252` | Prepare exit/cleanup paths for delayed_dequeue |
+
+### Slices and short-slice preemption (5)
+
+| Commit | Subject |
+| --- | --- |
+| `d4ac164bde7` | Fix wakeup-preempt by checking cfs_rq->nr_running |
+| `aef6987d895` | Propagate min_slice up the cgroup hierarchy |
+| `857b158dc5e` | Use sched_attr::sched_runtime to set request/slice suggestion |
+| `85e511df3ce` | Allow shorter slices to wakeup-preempt (PREEMPT_SHORT) |
+| `82e9d0456e0` | Avoid re-setting virtual deadline on 'migrations' |
+
+### Cleanups that drop CFS state (7)
+
+| Commit | Subject |
+| --- | --- |
+| `949090eaf0a` | Remove min_vruntime_copy |
+| `f25b7b32b0d` | Add feature comments |
+| `c97f54fe6d0` | Cleanup pick_task_fair()'s curr |
+| `2cab4bd024d` | Fix the runnable tasks output (EEVDF columns) |
+| `2c2d9624697` | Remove cfs_rq::nr_spread_over and cfs_rq::exec_clock |
+| `fbb66ce0b1d` | Remove unused 'next_buddy_marked' in check_preempt_wakeup_fair() |
+| `4c456c9ad33` | Remove unused 'curr' argument from pick_next_entity() |
+
+### New-task placement (2)
+
+| Commit | Subject |
+| --- | --- |
+| `c40dd90ac04` | Initialize the vruntime of a new task when it is first enqueued |
+| `17e7170645e` | Remove the sched_child_runs_first sysctl |
+
+### Reweight under EEVDF (5)
+
+| Commit | Subject |
+| --- | --- |
+| `1560d1f6eb6` | Prevent vlag from going out of bounds in reweight_eevdf() |
+| `afae8002b4f` | Fix miscalculation in reweight_entity() when se is not curr |
+| `11b1b8bc2b9` | Always update V if se->on_rq when reweighting |
+| `5068d84054b` | Update min_vruntime for reweight_entity() correctly |
+| `eab03c23c2a` | Fix vruntime adjustment on reweight |
+
+### Deadline-ordered tree (2)
+
+| Commit | Subject |
+| --- | --- |
+| `ee4373dc902` | O(1) fastpath for task selection |
+| `2227a957e1d` | Sort the rbtree by virtual deadline |
+
+## Kept although related
+
+| Commit(s) | Reason |
+| --- | --- |
+| `abc158c82ae`, `e1459a50ba3`, `dfa0a574cbc`, `e8901061ca0`, `863ccdbb918`, `c662e2b1e8c`, `cd9626e9ebc`, `f5aaff7bfa1`, `c6508124193` | Class-agnostic delayed-dequeue hooks in core, uclamp, PSI and external `p->on_rq` users. Inert once fair never sets `sched_delayed`. |
+| `fab4a808ba9`, `3b3dd89b8bb`, `8e2e13ac612`, `e28b5f8bda0` | Restructure fair.c picking and dequeue without changing policy. |
+| `faa42d29419` | SCHED_IDLE cgroup-hierarchy fix; independent of EEVDF. |
+| `d3296052870`, `e83edbf88f1` | `reweight_task()` class hook; independent of EEVDF. |
+| `5d69eca542e`, `c708a4dc5ab`, `5fe6ec8f6ab` | Shared runtime accounting across classes. |
+| dl_server series (`63ba8422f87`, `557a6bfc662`, `a110a81c52a`, `d741f297bce`, ...) | Present in stock 6.12 EEVDF; keeping it in both 6.12 kernels avoids a confound. Pending decision. |
+| sched_ext series | Separate class; off unless a BPF scheduler loads. Pending decision. |
+
+## Effect on the 6.6 reversals
+
+All 17 reversals in `patches/cfs-6.6/series` must be redone against 6.12
+context: renamed functions (`check_preempt_wakeup_fair`, `wakeup_preempt`),
+the reworked `pick_next_task()`/`put_prev_task()` interface, unified
+`update_curr()`, and the dl_server hooks in `pick_task_fair()`. Of the 17
+6.6 patch files, only 0017 (documentation) passes `git apply --check` on v6.12.
