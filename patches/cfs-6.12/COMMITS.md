@@ -19,7 +19,7 @@ Newest first. Reversal order follows this list, then the 17 commits in
 
 | Commit | Subject |
 | --- | --- |
-| `b55945c500c` | Fix pick_next_task_fair() vs try_to_wake_up() race (fair.c part) |
+| `b55945c500c` | Fix pick_next_task_fair() vs try_to_wake_up() race |
 | `98442f0ccd8` | Fix delayed_dequeue vs switched_from_fair() |
 | `9b5ce1a37e9` | Fix sched_delayed vs cfs_bandwidth |
 | `729288bc685` | Fix util_est accounting for DELAY_DEQUEUE |
