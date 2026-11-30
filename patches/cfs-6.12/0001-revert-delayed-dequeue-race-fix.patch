@@ -1,0 +1,115 @@
+From 78e00d376723dd41ef610ddad9e6582d83865198 Mon Sep 17 00:00:00 2001
+From: Kasra Panahi <kasrapanahi2@gmail.com>
+Date: Sun, 29 Nov 2026 23:25:47 -0500
+Subject: [PATCH] Revert "sched: Fix pick_next_task_fair() vs try_to_wake_up()
+ race"
+
+Reverts upstream b55945c500c5723992504aa03b362fab416863a6.
+Restore the prior fair dequeue accounting and __block_task ordering as
+preparation for removing fair-class delayed dequeue.
+Conflicts fixed by hand: None.
+---
+ kernel/sched/fair.c  | 21 +++++++--------------
+ kernel/sched/sched.h | 34 ++--------------------------------
+ 2 files changed, 9 insertions(+), 46 deletions(-)
+
+diff --git a/kernel/sched/fair.c b/kernel/sched/fair.c
+index 2d16c8545c71..b4c3277cd563 100644
+--- a/kernel/sched/fair.c
++++ b/kernel/sched/fair.c
+@@ -5625,9 +5625,8 @@ pick_next_entity(struct rq *rq, struct cfs_rq *cfs_rq)
+ 	struct sched_entity *se = pick_eevdf(cfs_rq);
+ 	if (se->sched_delayed) {
+ 		dequeue_entities(rq, se, DEQUEUE_SLEEP | DEQUEUE_DELAYED);
+-		/*
+-		 * Must not reference @se again, see __block_task().
+-		 */
++		SCHED_WARN_ON(se->sched_delayed);
++		SCHED_WARN_ON(se->on_rq);
+ 		return NULL;
+ 	}
+ 	return se;
+@@ -7177,11 +7176,7 @@ static int dequeue_entities(struct rq *rq, struct sched_entity *se, int flags)
+ 		/* Fix-up what dequeue_task_fair() skipped */
+ 		hrtick_update(rq);
+ 
+-		/*
+-		 * Fix-up what block_task() skipped.
+-		 *
+-		 * Must be last, @p might not be valid after this.
+-		 */
++		/* Fix-up what block_task() skipped. */
+ 		__block_task(rq, p);
+ 	}
+ 
+@@ -7198,14 +7193,12 @@ static bool dequeue_task_fair(struct rq *rq, struct task_struct *p, int flags)
+ 	if (!(p->se.sched_delayed && (task_on_rq_migrating(p) || (flags & DEQUEUE_SAVE))))
+ 		util_est_dequeue(&rq->cfs, p);
+ 
+-	util_est_update(&rq->cfs, p, flags & DEQUEUE_SLEEP);
+-	if (dequeue_entities(rq, &p->se, flags) < 0)
++	if (dequeue_entities(rq, &p->se, flags) < 0) {
++		util_est_update(&rq->cfs, p, DEQUEUE_SLEEP);
+ 		return false;
++	}
+ 
+-	/*
+-	 * Must not reference @p after dequeue_entities(DEQUEUE_DELAYED).
+-	 */
+-
++	util_est_update(&rq->cfs, p, flags & DEQUEUE_SLEEP);
+ 	hrtick_update(rq);
+ 	return true;
+ }
+diff --git a/kernel/sched/sched.h b/kernel/sched/sched.h
+index c03b3d7b320e..4c2a67e80b6f 100644
+--- a/kernel/sched/sched.h
++++ b/kernel/sched/sched.h
+@@ -2770,6 +2770,8 @@ static inline void sub_nr_running(struct rq *rq, unsigned count)
+ 
+ static inline void __block_task(struct rq *rq, struct task_struct *p)
+ {
++	WRITE_ONCE(p->on_rq, 0);
++	ASSERT_EXCLUSIVE_WRITER(p->on_rq);
+ 	if (p->sched_contributes_to_load)
+ 		rq->nr_uninterruptible++;
+ 
+@@ -2777,38 +2779,6 @@ static inline void __block_task(struct rq *rq, struct task_struct *p)
+ 		atomic_inc(&rq->nr_iowait);
+ 		delayacct_blkio_start();
+ 	}
+-
+-	ASSERT_EXCLUSIVE_WRITER(p->on_rq);
+-
+-	/*
+-	 * The moment this write goes through, ttwu() can swoop in and migrate
+-	 * this task, rendering our rq->__lock ineffective.
+-	 *
+-	 * __schedule()				try_to_wake_up()
+-	 *   LOCK rq->__lock			  LOCK p->pi_lock
+-	 *   pick_next_task()
+-	 *     pick_next_task_fair()
+-	 *       pick_next_entity()
+-	 *         dequeue_entities()
+-	 *           __block_task()
+-	 *             RELEASE p->on_rq = 0	  if (p->on_rq && ...)
+-	 *					    break;
+-	 *
+-	 *					  ACQUIRE (after ctrl-dep)
+-	 *
+-	 *					  cpu = select_task_rq();
+-	 *					  set_task_cpu(p, cpu);
+-	 *					  ttwu_queue()
+-	 *					    ttwu_do_activate()
+-	 *					      LOCK rq->__lock
+-	 *					      activate_task()
+-	 *					        STORE p->on_rq = 1
+-	 *   UNLOCK rq->__lock
+-	 *
+-	 * Callers must ensure to not reference @p after this -- we no longer
+-	 * own it.
+-	 */
+-	smp_store_release(&p->on_rq, 0);
+ }
+ 
+ extern void activate_task(struct rq *rq, struct task_struct *p, int flags);
