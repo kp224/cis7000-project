@@ -3,7 +3,8 @@
 Base: upstream `v6.12`, commit `adc218676eef25575469234709c2d87185ca223a`.
 Reference: `v6.5`, commit `2dde18cd1d8fac735875f2e4987f11817cc0bc2c`.
 
-Scope: the 282 non-merge commits in `v6.6..v6.12` that touch
+Scope: the 282 non-merge commits and 36 path-selected merges in
+`v6.6..v6.12` that touch
 `kernel/sched/{fair.c,features.h,sched.h,debug.c,core.c}`. A commit is listed
 when its subject, message or `Fixes:` tag ties it to EEVDF, lag, deadlines,
 slices or delayed dequeue, or when it removes CFS-only state. Everything else
@@ -98,6 +99,40 @@ newest first (`git rev-list --topo-order v6.6..v6.12`), then the 17 commits in
 | `5d69eca542e`, `c708a4dc5ab`, `5fe6ec8f6ab` | Shared runtime accounting across classes. |
 | dl_server series (`63ba8422f87`, `557a6bfc662`, `a110a81c52a`, `d741f297bce`, ...) | Keep: it calls the fair picker without depending on EEVDF selection, and retaining it in both 6.12 kernels avoids a confound. See [DECISIONS.md](DECISIONS.md). |
 | sched_ext series | Keep: separate class, inactive unless a BPF scheduler loads; adapt its fair hooks during conflicts. See [DECISIONS.md](DECISIONS.md). |
+
+### Related comments and interfaces retained
+
+A second pass over the actual diffs identified these additional commits
+touching the affected helpers. They do not add another policy reversal.
+
+| Commit(s) | Reason |
+| --- | --- |
+| `b9e6e286639`, `be8858dba9a2` | Comment spelling and formatting, including EEVDF math comments. Keep unrelated corrections; EEVDF-only comments disappear with their owning code. These explain the comment conflicts in reversals 0030 and 0036. |
+| `dae4320b29f0` | Keep the `set_next_task_fair()` refactor and its shared bookkeeping. Delayed-dequeue checks are handled by the delayed-dequeue reversals, not by reverting this refactor. |
+| `2c8d046d5d5` | `normal_policy()` is an equivalent wrapper for the normal-policy test. Preserve the 6.12 helper in restored wakeup preemption. |
+| `b62933eee41` | Pass wake flags by pointer through generic task placement. Independent of the fair selection algorithm. |
+| `e23edc86b09`, `82845683ca6` | Generic wakeup-hook and fair implementation renames. Restore CFS behavior under the 6.12 names. |
+| `127f6bf1618`, `04746ed80bc` | Header reorganization and the move of scheduler syscalls into `syscalls.c`; retain the current interfaces and file locations. |
+| `7a50f76674f` | Generic `yield_to()` lock/control-flow cleanup. Keep it while restoring the fair class's yield policy. |
+
+### Merge resolutions retained
+
+The combined diffs of the 36 path-selected merges contain changes in these
+three merges. They reconcile interfaces retained by this series; none adds
+an independent EEVDF algorithm change to reverse.
+
+| Merge | Resolution retained |
+| --- | --- |
+| `d7b01aef9db` | Combine sched_ext class switching with the updated pick/put/set interfaces and fair deadline-server bookkeeping. |
+| `0df340ceae2` | Preserve the `normal_policy()` wakeup guard when merging short-slice changes, plus sched_ext and deadline-server integration. The restored CFS wakeup path retains the normal-policy restriction. |
+| `7b9f6c864a3` | Combine the `reweight_task` class hook with its `load_weight` argument; retain the interface while reversing EEVDF reweight math. |
+
+Audit commands, using the five paths in the scope above:
+
+```sh
+git log --no-merges --format='%H %s' -p --unified=0 v6.6..v6.12 -- <paths>
+git log --merges --format='%H %s' --cc -p --unified=0 v6.6..v6.12 -- <paths>
+```
 
 ## Effect on the 6.6 reversals
 
