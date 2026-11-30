@@ -3,3 +3,4 @@
 0003-revert-wakeup-preempt-nr-running.patch
 0004-revert-delayed-dequeue-bandwidth-fix.patch
 0005-revert-runnable-tasks-layout.patch
+0006-revert-delayed-dequeue-util-est-fix.patch
