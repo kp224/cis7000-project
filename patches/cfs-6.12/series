@@ -25,3 +25,4 @@
 0025-revert-always-update-v-on-reweight.patch
 0026-revert-remove-next-buddy-marked.patch
 0027-revert-reweight-min-vruntime-update.patch
+0028-revert-eevdf-selection-fastpath.patch
