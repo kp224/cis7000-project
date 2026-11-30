@@ -19,3 +19,4 @@
 0019-revert-remove-min-vruntime-copy.patch
 0020-revert-eevdf-feature-comments.patch
 0021-restore-cfs-rq-debug-counters.patch
+0022-revert-new-task-enqueue-placement.patch
