@@ -6,3 +6,4 @@
 0006-revert-delayed-dequeue-util-est-fix.patch
 0007-revert-delayed-dequeue-class-change.patch
 0008-revert-min-slice-propagation.patch
+0009-revert-custom-fair-slice.patch
