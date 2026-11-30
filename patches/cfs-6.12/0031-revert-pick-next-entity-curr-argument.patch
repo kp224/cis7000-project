@@ -1,0 +1,39 @@
+From f2f5118abcf612c5e717134747814ffe80318d82 Mon Sep 17 00:00:00 2001
+From: Kasra Panahi <kasrapanahi2@gmail.com>
+Date: Mon, 30 Nov 2026 01:20:51 -0500
+Subject: [PATCH] Revert "sched/fair: Remove unused 'curr' argument from
+ pick_next_entity()"
+
+Reverts upstream 4c456c9ad334a940e354da1002184bc19f4493ef.
+Restore the curr parameter and pass it at the unified pick_task_fair call.
+Conflicts fixed by hand: kernel/sched/fair.c, pick_task_fair and
+pick_next_task_fair: retain the unified selection and task-switch rework,
+preserve the bandwidth check, and avoid restoring obsolete selection loops.
+
+Plain-revert check: differs/conflicts in kernel/sched/fair.c; later task-selection consolidation leaves only the unified pick_task_fair call.
+---
+ kernel/sched/fair.c | 4 ++--
+ 1 file changed, 2 insertions(+), 2 deletions(-)
+
+diff --git a/kernel/sched/fair.c b/kernel/sched/fair.c
+index 90903942e1c..a9f465439af 100644
+--- a/kernel/sched/fair.c
++++ b/kernel/sched/fair.c
+@@ -5406,7 +5406,7 @@ set_next_entity(struct cfs_rq *cfs_rq, struct sched_entity *se)
+  * 4) do not run the "skip" process, if something else is available
+  */
+ static struct sched_entity *
+-pick_next_entity(struct cfs_rq *cfs_rq)
++pick_next_entity(struct cfs_rq *cfs_rq, struct sched_entity *curr)
+ {
+ 	/*
+ 	 * Enabling NEXT_BUDDY will affect latency but not fairness.
+@@ -8525,7 +8525,7 @@ again:
+ 		if (unlikely(check_cfs_rq_runtime(cfs_rq)))
+ 			goto again;
+ 
+-		se = pick_next_entity(cfs_rq);
++		se = pick_next_entity(cfs_rq, curr);
+ 		cfs_rq = group_cfs_rq(se);
+ 	} while (cfs_rq);
+ 

@@ -28,3 +28,4 @@
 0028-revert-eevdf-selection-fastpath.patch
 0029-revert-eevdf-deadline-tree-order.patch
 0030-revert-eevdf-reweight-adjustment.patch
+0031-revert-pick-next-entity-curr-argument.patch
