@@ -16,3 +16,4 @@
 0016-revert-pick-next-delayed.patch
 0017-revert-delayed-dequeue-exit-cleanup.patch
 0018-revert-pick-task-fair-curr.patch
+0019-revert-remove-min-vruntime-copy.patch

@@ -1,0 +1,53 @@
+From 682e1e2d0310721745b34fb4d8d4cf37ff45f327 Mon Sep 17 00:00:00 2001
+From: Kasra Panahi <kasrapanahi2@gmail.com>
+Date: Mon, 30 Nov 2026 00:19:02 -0500
+Subject: [PATCH] Revert "sched/eevdf: Remove min_vruntime_copy"
+
+Reverts upstream 949090eaf0a3e39aa0f4a675407e16d0e975da11.
+Restore min_vruntime_copy on !CONFIG_64BIT and publish min_vruntime
+updates and initialization through u64_u32_store.
+Conflicts fixed by hand: None.
+Plain-revert check: identical.
+---
+ kernel/sched/fair.c  | 5 +++--
+ kernel/sched/sched.h | 4 ++++
+ 2 files changed, 7 insertions(+), 2 deletions(-)
+
+diff --git a/kernel/sched/fair.c b/kernel/sched/fair.c
+index 0ca8cda0caa..27a0f4840c3 100644
+--- a/kernel/sched/fair.c
++++ b/kernel/sched/fair.c
+@@ -779,7 +779,8 @@ static void update_min_vruntime(struct cfs_rq *cfs_rq)
+ 	}
+ 
+ 	/* ensure we never gain time by being placed backwards. */
+-	cfs_rq->min_vruntime = __update_min_vruntime(cfs_rq, vruntime);
++	u64_u32_store(cfs_rq->min_vruntime,
++		      __update_min_vruntime(cfs_rq, vruntime));
+ }
+ 
+ static inline bool __entity_less(struct rb_node *a, const struct rb_node *b)
+@@ -12994,7 +12995,7 @@ static void set_next_task_fair(struct rq *rq, struct task_struct *p, bool first)
+ void init_cfs_rq(struct cfs_rq *cfs_rq)
+ {
+ 	cfs_rq->tasks_timeline = RB_ROOT_CACHED;
+-	cfs_rq->min_vruntime = (u64)(-(1LL << 20));
++	u64_u32_store(cfs_rq->min_vruntime, (u64)(-(1LL << 20)));
+ #ifdef CONFIG_SMP
+ 	raw_spin_lock_init(&cfs_rq->removed.lock);
+ #endif
+diff --git a/kernel/sched/sched.h b/kernel/sched/sched.h
+index 74a64564ba0..d09a717b574 100644
+--- a/kernel/sched/sched.h
++++ b/kernel/sched/sched.h
+@@ -659,6 +659,10 @@ struct cfs_rq {
+ 	u64			min_vruntime_fi;
+ #endif
+ 
++#ifndef CONFIG_64BIT
++	u64			min_vruntime_copy;
++#endif
++
+ 	struct rb_root_cached	tasks_timeline;
+ 
+ 	/*
