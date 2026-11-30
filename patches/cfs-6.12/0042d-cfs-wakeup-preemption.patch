@@ -1,0 +1,111 @@
+From bcac0af5c52b5e2432d1f65a464d419c30d2348d Mon Sep 17 00:00:00 2001
+From: Kasra Panahi <kasra@seas.upenn.edu>
+Date: Mon, 30 Nov 2026 12:25:34 -0500
+Subject: [PATCH] Revert "sched/fair: Commit to EEVDF"
+
+Reverts upstream 5e963f2bd4654a202a8a05aa3a86cb0300b10e6c.
+Part 4 of 4: finish wakeup preemption and scale-based buddy marking.
+Split into tunables, tick policy, selection and wakeup policy so each
+independently buildable change remains reviewable. This completes the inverse.
+Conflicts fixed by hand: fair.c/check_preempt_wakeup_fair: wrap existing
+EEVDF selection in its feature gate and restore CFS vruntime preemption,
+next-buddy bias and guarded last-buddy marking. Preserve 6.12 normal_policy,
+matching-entity/idle hierarchy guards and update_curr accounting.
+Cumulative reconstruction from pre-0042 998401646dd536e54684ebf6ecbcce4addc986a7
+matches the saved full conflicted inverse with only that conflict resolved.
+Plain-revert check: differs/conflicts in kernel/sched/fair.c; earlier split
+parts already restore tunables, tick and selection; wakeup requires the
+manual EEVDF/CFS conflict resolution described above.
+---
+ kernel/sched/fair.c | 51 ++++++++++++++++++++++++++++++++++++++++-----
+ 1 file changed, 46 insertions(+), 5 deletions(-)
+
+diff --git a/kernel/sched/fair.c b/kernel/sched/fair.c
+index 4910e694848..297bdfd74f9 100644
+--- a/kernel/sched/fair.c
++++ b/kernel/sched/fair.c
+@@ -8692,6 +8692,17 @@ wakeup_preempt_entity(struct sched_entity *curr, struct sched_entity *se)
+ 	return 0;
+ }
+ 
++static void set_last_buddy(struct sched_entity *se)
++{
++	for_each_sched_entity(se) {
++		if (SCHED_WARN_ON(!se->on_rq))
++			return;
++		if (se_is_idle(se))
++			return;
++		cfs_rq_of(se)->last = se;
++	}
++}
++
+ static void set_next_buddy(struct sched_entity *se)
+ {
+ 	for_each_sched_entity(se) {
+@@ -8717,6 +8728,7 @@ static void check_preempt_wakeup_fair(struct rq *rq, struct task_struct *p, int
+ 	struct task_struct *curr = rq->curr;
+ 	struct sched_entity *se = &curr->se, *pse = &p->se;
+ 	struct cfs_rq *cfs_rq = task_cfs_rq(curr);
++	int scale = cfs_rq->nr_running >= sched_nr_latency;
+ 	int next_buddy_marked = 0;
+ 	int cse_is_idle, pse_is_idle;
+ 
+@@ -8732,7 +8744,7 @@ static void check_preempt_wakeup_fair(struct rq *rq, struct task_struct *p, int
+ 	if (unlikely(throttled_hierarchy(cfs_rq_of(pse))))
+ 		return;
+ 
+-	if (sched_feat(NEXT_BUDDY) && !(wake_flags & WF_FORK)) {
++	if (sched_feat(NEXT_BUDDY) && scale && !(wake_flags & WF_FORK)) {
+ 		set_next_buddy(pse);
+ 		next_buddy_marked = 1;
+ 	}
+@@ -8776,16 +8788,45 @@ static void check_preempt_wakeup_fair(struct rq *rq, struct task_struct *p, int
+ 
+ 	cfs_rq = cfs_rq_of(se);
+ 	update_curr(cfs_rq);
+-	/*
+-	 * XXX pick_eevdf(cfs_rq) != se ?
+-	 */
+-	if (pick_eevdf(cfs_rq) == pse)
++
++	if (sched_feat(EEVDF)) {
++		/*
++		 * XXX pick_eevdf(cfs_rq) != se ?
++		 */
++		if (pick_eevdf(cfs_rq) == pse)
++			goto preempt;
++
++		return;
++	}
++
++	if (wakeup_preempt_entity(se, pse) == 1) {
++		/*
++		 * Bias pick_next to pick the sched entity that is
++		 * triggering this preemption.
++		 */
++		if (!next_buddy_marked)
++			set_next_buddy(pse);
+ 		goto preempt;
++	}
+ 
+ 	return;
+ 
+ preempt:
+ 	resched_curr(rq);
++	/*
++	 * Only set the backward buddy when the current task is still
++	 * on the rq. This can happen when a wakeup gets interleaved
++	 * with schedule on the ->pre_schedule() or idle_balance()
++	 * point, either of which can * drop the rq lock.
++	 *
++	 * Also, during early boot the idle thread is in the fair class,
++	 * for obvious reasons its a bad idea to schedule back to it.
++	 */
++	if (unlikely(!se->on_rq || curr == rq->idle))
++		return;
++
++	if (sched_feat(LAST_BUDDY) && scale && entity_is_task(se))
++		set_last_buddy(se);
+ }
+ 
+ static struct task_struct *pick_task_fair(struct rq *rq)

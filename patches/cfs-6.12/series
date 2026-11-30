@@ -42,3 +42,4 @@
 0042a-cfs-tunables.patch
 0042b-restore-period-slice-tick.patch
 0042c-cfs-selection-buddies.patch
+0042d-cfs-wakeup-preemption.patch
