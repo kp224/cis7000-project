@@ -1,0 +1,39 @@
+From 3c40b6460404a44d32ae5b17388248f9a9f058bb Mon Sep 17 00:00:00 2001
+From: Kasra Panahi <kasrapanahi2@gmail.com>
+Date: Mon, 30 Nov 2026 00:11:57 -0500
+Subject: [PATCH] Revert "sched/fair: Cleanup pick_task_fair()'s curr"
+
+Reverts upstream c97f54fe6d014419e557200ed075cf53b47c5420.
+Restore current-entity tracking for the later restoration of classic CFS
+pick_next_entity(cfs_rq, curr), retaining the 6.12 throttle retry and dl_server.
+Conflicts fixed by hand: kernel/sched/fair.c: pick_task_fair(): retain the
+6.12 put_prev_entity comment while restoring curr handling.
+
+Plain-revert check: differs/conflicts in kernel/sched/fair.c; preserve the
+6.12 pick_task_fair() comment while restoring curr handling.
+---
+ kernel/sched/fair.c | 10 ++++++++--
+ 1 file changed, 8 insertions(+), 2 deletions(-)
+
+diff --git a/kernel/sched/fair.c b/kernel/sched/fair.c
+index 0a207a75527..0ca8cda0caa 100644
+--- a/kernel/sched/fair.c
++++ b/kernel/sched/fair.c
+@@ -8594,9 +8594,15 @@ again:
+ 		return NULL;
+ 
+ 	do {
++		struct sched_entity *curr = cfs_rq->curr;
++
+ 		/* Might not have done put_prev_entity() */
+-		if (cfs_rq->curr && cfs_rq->curr->on_rq)
+-			update_curr(cfs_rq);
++		if (curr) {
++			if (curr->on_rq)
++				update_curr(cfs_rq);
++			else
++				curr = NULL;
++		}
+ 
+ 		if (unlikely(check_cfs_rq_runtime(cfs_rq)))
+ 			goto again;
