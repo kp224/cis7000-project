@@ -1,4 +1,15 @@
 /notes/
 /docs/
 /work/
-/results/
+# Local experiment outputs: raw logs, traces, metadata, summaries, and plots.
+/results
+.DS_Store
+__pycache__/
+*.py[cod]
+
+# Local CloudLab agent plugin (Claude Code + Codex) and its wiring.
+/tools/cloudlab/
+/.mcp.json
+/.codex/
+/.claude/
+/.agents/
