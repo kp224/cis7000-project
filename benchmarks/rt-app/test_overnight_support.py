@@ -100,7 +100,7 @@ class OvernightRetryTest(unittest.TestCase):
                 raise RuntimeError('boom')
         saved = overnight.run_job, overnight.verify_job, overnight.save
         overnight.run_job = fake_run
-        overnight.verify_job = lambda plan, folder, job: dict(p99_us=5)
+        overnight.verify_job = lambda plan, folder, job, expected=None: dict(p99_us=5)
         overnight.save = lambda path, value: None
         try:
             with tempfile.TemporaryDirectory() as tmp:
@@ -119,3 +119,54 @@ class OvernightRetryTest(unittest.TestCase):
         progress, record, kept = self._run([True, False])
         self.assertEqual((record['status'], record['attempts'], record['p99_us']), ('done', 2, 5))
         self.assertEqual(kept, ['run-1', 'run-1.failed-1'])
+
+
+MEMFD = '[  812.004211] systemd[1]: memfd_create() called without MFD_EXEC or MFD_NOEXEC_SEAL set'
+
+
+class RoundTwoTest(unittest.TestCase):
+    def test_memfd_line_is_allowed_and_recorded(self):
+        self.assertEqual(dmesg_changes('a', 'a\n' + MEMFD + '\n' + PERF), [MEMFD, PERF])
+        with self.assertRaises(RuntimeError):
+            dmesg_changes('a', 'a\n[ 1.0] bash[77]: memfd_create() called without MFD_EXEC or MFD_NOEXEC_SEAL set')
+
+    def test_start_lateness_keeps_overrun_jobs(self):
+        from experiment1_spec import start_lateness
+        period, t_first, rows = 10000, 5_000_000, []
+        # job k released at t_first + k*period; job 2 overruns so job 3 starts late with no sleep
+        starts = [t_first, t_first + period + 5, t_first + 2 * period + 4, t_first + 3 * period + 2600,
+                  t_first + 4 * period + 6]
+        runs = [1000, 1000, 12596, 1000, 1000]
+        for k, (start, run) in enumerate(zip(starts, runs)):
+            slack = t_first + (k + 1) * period - (start + run)
+            rows.append(dict(start=start, run=run, slack=slack, wu_lat=max(0, -slack)))
+        result = start_lateness(rows, period)
+        self.assertEqual(result['start_lat_count'], 4)
+        self.assertEqual(result['start_lat_max_us'], 2600)
+        self.assertEqual(result['start_lat_p50_us'], 5)
+        later = start_lateness(rows, period, from_monotonic_us=t_first + 3 * period)
+        self.assertEqual(later['start_lat_count'], 2)
+
+    def test_round2_plan_order_and_counts(self):
+        import overnight
+        blocks = overnight.build_round2_blocks('eevdf')
+        keys = [(b['series'], b['variant']) for b in blocks]
+        self.assertEqual([b['experiment'] for b in blocks][:8], ['exp1'] * 8)
+        self.assertEqual(sum(len(b['jobs']) for b in blocks if b['experiment'] == 'exp1'), 24 * 2 * 4)
+        self.assertEqual(blocks[8]['variant'], blocks[7]['variant'])  # mechanism block follows without reboot
+        self.assertEqual({b['group'] for b in blocks if b['experiment'] == 'rq2'}, {'rq2'})
+        self.assertEqual(sum(a != b for a, b in zip(keys, keys[1:])), 10)
+        mech = [j for b in blocks if b['experiment'] == 'mech' for j in b['jobs']]
+        self.assertEqual(len(mech), 2 * 3 * 3 * 2)
+        rq2 = [j for b in blocks if b['experiment'] == 'rq2' for j in b['jobs']]
+        self.assertEqual(sorted({j['task_slice_ns'] or 0 for j in rq2}), [0, 100000, 500000, 1000000])
+        self.assertTrue(all(j['slice_ns'] is None for j in rq2))
+        paths = [j['path'] for b in blocks for j in b['jobs']]
+        self.assertEqual(len(paths), len(set(paths)))
+
+    def test_feature_expectation(self):
+        import overnight
+        base = {'GENTLE_FAIR_SLEEPERS', 'WAKEUP_PREEMPTION', 'NO_HRTICK', 'START_DEBIT'}
+        self.assertEqual(overnight.expected_features(base, ['NO_GENTLE_FAIR_SLEEPERS']),
+                         {'NO_GENTLE_FAIR_SLEEPERS', 'WAKEUP_PREEMPTION', 'NO_HRTICK', 'START_DEBIT'})
+        self.assertEqual(overnight.expected_features(base, []), base)

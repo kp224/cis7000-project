@@ -1,5 +1,10 @@
 #!/usr/bin/env python3
-"""Unattended overnight chain: Exp 1 -> Exp 2 -> Exp 3 -> optional Exp 1 bonus.
+"""Unattended experiment chain (overnight round 1, and round 2 with --plan round2).
+
+Round 1: Exp 1 -> Exp 2 -> Exp 3 -> optional Exp 1 bonus.
+Round 2: Exp 1 (4 repeats) -> mechanism tests (scheduler feature toggles,
+EEVDF slice + HRTICK) -> RQ2 per-task slice on 6.12 -> Exp 3 rerun. Round 2
+pins CPU 2 frequency (performance governor, turbo off) at every boot.
 
 One results directory per night. A systemd service restarts this controller
 after each planned kernel reboot. Blocks (one experiment, repeat, kernel and
@@ -33,6 +38,20 @@ DEFAULT_SLICE = 3000000
 EXP2_SLICES = (750000, 1500000)
 EXP2_WORKERS = (4, 8)
 EXP2_PERIODS_MS = (10, 16, 25, 50)
+FEATURES_PATH = Path('/sys/kernel/debug/sched/features')
+TOGGLED_FEATURES = ('WAKEUP_PREEMPTION', 'GENTLE_FAIR_SLEEPERS', 'HRTICK')
+CPUFREQ = Path('/sys/devices/system/cpu/cpu2/cpufreq')
+NO_TURBO = Path('/sys/devices/system/cpu/intel_pstate/no_turbo')
+MECH_CASES = ('work-1000_period-10000_workers-4', 'work-1000_period-10000_workers-8',
+              'work-5000_period-50000_workers-4')
+# condition label -> (base_slice_ns, feature toggles, per-task slice ns)
+MECH_EEVDF = {'base': (3000000, (), None), 'slice3ms-HRTICK': (3000000, ('HRTICK',), None),
+              'slice750us-HRTICK': (750000, ('HRTICK',), None)}
+MECH_CFS = {'base': (None, (), None), 'NO_WAKEUP_PREEMPTION': (None, ('NO_WAKEUP_PREEMPTION',), None),
+            'NO_GENTLE_FAIR_SLEEPERS': (None, ('NO_GENTLE_FAIR_SLEEPERS',), None)}
+RQ2_EEVDF = {'default': (None, (), None), 'task-slice-100us': (None, (), 100000),
+             'task-slice-500us': (None, (), 500000), 'task-slice-1000us': (None, (), 1000000)}
+RQ2_CFS = {'base': (None, (), None)}
 DEFAULT_REBOOT_S = 600
 SAFETY_S = 300
 EST = timezone(timedelta(hours=-5), 'EST')
@@ -42,12 +61,28 @@ def other(variant):
     return 'cfs' if variant == 'eevdf' else 'eevdf'
 
 
-def _job(experiment, variant, repeat, case, slice_ns=None):
-    if variant == 'eevdf' and slice_ns is None:
+def _job(experiment, variant, repeat, case, slice_ns=None, *, series='6.6', condition=None, features=(),
+         task_slice_ns=None):
+    """slice_ns is the global EEVDF base slice; only 6.6 EEVDF jobs set and check it."""
+    if variant == 'eevdf' and slice_ns is None and series == '6.6':
         slice_ns = DEFAULT_SLICE
     label = f'slice-{slice_ns}' if experiment == 'exp2' else variant
-    return dict(experiment=experiment, variant=variant, repeat=repeat, case=case, slice_ns=slice_ns,
-                path=f"{experiment}/{label}/{case['id']}/run-{repeat}")
+    if condition is None:
+        path = f"{experiment}/{label}/{case['id']}/run-{repeat}"
+    else:
+        path = f"{experiment}/{series}-{variant}/{condition}/{case['id']}/run-{repeat}"
+    return dict(experiment=experiment, series=series, variant=variant, repeat=repeat, case=case,
+                slice_ns=slice_ns, condition=condition, features=list(features), task_slice_ns=task_slice_ns,
+                path=path)
+
+
+def kernel_key(job):
+    return job.get('series', '6.6'), job['variant']
+
+
+def booted_key():
+    release = os.uname().release
+    return release.split('.0-', 1)[0], release.rsplit('-', 1)[1]
 
 
 def _shuffled(items, seed):
@@ -96,6 +131,70 @@ def build_blocks(start, *, exp1_repeats=3, bonus_repeats=(4,), exp2_repeats=2, e
     return blocks
 
 
+def condition_block(block_id, experiment, series, variant, conditions, cases, repeats, group, seed):
+    """All conditions of one kernel in one boot; conditions interleaved per case and repeat."""
+    jobs = []
+    for repeat in range(1, repeats + 1):
+        for case in _shuffled(cases, seed + repeat):
+            for label in _shuffled(conditions, seed * 3 + repeat * 17 + case['period_us'] + case['workers']):
+                slice_ns, features, task_slice = conditions[label]
+                jobs.append(_job(experiment, variant, repeat, case, slice_ns, series=series, condition=label,
+                                 features=features, task_slice_ns=task_slice))
+    return dict(id=block_id, experiment=experiment, repeat=0, series=series, variant=variant, slice_ns=None,
+                group=group, jobs=jobs)
+
+
+def build_round2_blocks(start, *, exp1_repeats=4, mech_repeats=2, rq2_repeats=2, exp3_repeats=2, seed=8000):
+    """Priority order: Exp 1, mechanism tests, RQ2 on 6.12, Exp 3 (pairs admitted only together)."""
+    from experiment1_spec import all_cases, burst_cases, cases
+    known = {c['id']: c for c in all_cases()}
+    mech = [known[i] for i in MECH_CASES]
+    blocks = build_blocks(start, exp1_repeats=exp1_repeats, bonus_repeats=(), exp2_repeats=0, exp3_repeats=0,
+                          seed=seed)
+    for block in blocks:
+        block['series'] = '6.6'
+    last = blocks[-1]['variant']
+    mech_blocks = {'eevdf': condition_block('mech-6.6-eevdf', 'mech', '6.6', 'eevdf', MECH_EEVDF, mech,
+                                            mech_repeats, 'main', seed + 1),
+                   'cfs': condition_block('mech-6.6-cfs', 'mech', '6.6', 'cfs', MECH_CFS, mech,
+                                          mech_repeats, 'main', seed + 2)}
+    blocks += [mech_blocks[last], mech_blocks[other(last)]]
+    blocks += [condition_block('rq2-6.12-cfs', 'rq2', '6.12', 'cfs', RQ2_CFS, mech, rq2_repeats, 'rq2', seed + 3),
+               condition_block('rq2-6.12-eevdf', 'rq2', '6.12', 'eevdf', RQ2_EEVDF, mech, rq2_repeats, 'rq2',
+                               seed + 4)]
+    for repeat in range(1, exp3_repeats + 1):
+        first = 'eevdf' if repeat % 2 else 'cfs'
+        for variant in (first, other(first)):
+            ordered = _shuffled(burst_cases(), seed * 7 + repeat * 13 + 4)
+            blocks.append(dict(id=f'exp3-r{repeat}-{variant}', experiment='exp3', repeat=repeat, series='6.6',
+                               variant=variant, slice_ns=DEFAULT_SLICE if variant == 'eevdf' else None,
+                               group=f'exp3-r{repeat}', jobs=[_job('exp3', variant, repeat, c) for c in ordered]))
+    return blocks
+
+
+def smoke_round2_blocks(start):
+    """One short job per new code path; two planned reboots (6.6 other kernel, then 6.12 EEVDF)."""
+    from experiment1_spec import all_cases
+    known = {c['id']: c for c in all_cases()}
+    four = known['work-1000_period-10000_workers-4']
+    by_variant = {
+        'eevdf': [_job('exp1', 'eevdf', 1, known['work-1000_period-10000_workers-0']),
+                  _job('exp1', 'eevdf', 1, known['work-1000_period-10000_workers-8']),
+                  _job('mech', 'eevdf', 1, four, 750000, condition='slice750us-HRTICK', features=('HRTICK',))],
+        'cfs': [_job('exp1', 'cfs', 1, known['work-1000_period-10000_workers-4']),
+                _job('mech', 'cfs', 1, four, condition='NO_WAKEUP_PREEMPTION', features=('NO_WAKEUP_PREEMPTION',)),
+                _job('mech', 'cfs', 1, four, condition='NO_GENTLE_FAIR_SLEEPERS',
+                     features=('NO_GENTLE_FAIR_SLEEPERS',))]}
+    blocks = [dict(id=f'smoke-6.6-{v}', experiment='smoke', repeat=1, series='6.6', variant=v, slice_ns=None,
+                   group='main', jobs=by_variant[v]) for v in (start, other(start))]
+    blocks.append(dict(id='smoke-6.12-eevdf', experiment='smoke', repeat=1, series='6.12', variant='eevdf',
+                       slice_ns=None, group='main', jobs=[
+                           _job('rq2', 'eevdf', 1, four, series='6.12', condition='task-slice-100us',
+                                task_slice_ns=100000),
+                           _job('rq2', 'eevdf', 1, four, series='6.12', condition='default')]))
+    return blocks
+
+
 # ---------------------------------------------------------------- estimates
 
 def job_nominal(plan, job):
@@ -115,7 +214,8 @@ def job_timeout(plan, job):
 def estimate_job(plan, progress, job):
     """Max observed duration of this case/kernel, else the observed ratio to nominal, else 3x."""
     done = [j for j in progress['jobs'].values() if j.get('status') == 'done' and j.get('duration_s')]
-    same = [j['duration_s'] for j in done if j['case_id'] == job['case']['id'] and j['variant'] == job['variant']]
+    same = [j['duration_s'] for j in done if j['case_id'] == job['case']['id'] and j['variant'] == job['variant']
+            and j.get('task_slice_ns') == job.get('task_slice_ns')]
     if same:
         return max(same) * 1.1 + 5
     nominal = job_nominal(plan, job)
@@ -148,6 +248,67 @@ def set_slice(value):
     require(read_slice() == value, f'Could not set base_slice_ns to {value}')
 
 
+def features():
+    return set(subprocess.check_output(['sudo', '-n', 'cat', str(FEATURES_PATH)], text=True, timeout=10).split())
+
+
+def write_feature(name):
+    subprocess.run(['sudo', '-n', 'tee', str(FEATURES_PATH)], input=name + '\n', text=True,
+                   stdout=subprocess.DEVNULL, check=True, timeout=10)
+
+
+def expected_features(baseline, toggles):
+    result = set(baseline)
+    for token in toggles:
+        name = token[3:] if token.startswith('NO_') else token
+        result -= {name, 'NO_' + name}
+        result.add(token)
+    return result
+
+
+def apply_features(baseline, toggles):
+    """Return to the boot baseline for every toggled feature, then apply toggles; verify all."""
+    for name in TOGGLED_FEATURES:
+        for token in (name, 'NO_' + name):
+            if token in baseline:
+                write_feature(token)
+    for token in toggles:
+        require((token[3:] if token.startswith('NO_') else token) in TOGGLED_FEATURES, f'Unknown toggle {token}')
+        require(token in baseline or (token[3:] if token.startswith('NO_') else 'NO_' + token) in baseline,
+                f'Feature {token} does not exist on {os.uname().release}')
+        write_feature(token)
+    expected = expected_features(baseline, toggles)
+    observed = features()
+    require(observed == expected, f'Features not applied: missing {sorted(expected - observed)}, '
+                                  f'extra {sorted(observed - expected)}')
+    return sorted(expected)
+
+
+def pin_frequency():
+    """CPU 2: performance governor; turbo off (intel_pstate). Returns the verified state."""
+    subprocess.run(['sudo', '-n', 'tee', str(CPUFREQ / 'scaling_governor')], input='performance\n', text=True,
+                   stdout=subprocess.DEVNULL, check=True, timeout=10)
+    subprocess.run(['sudo', '-n', 'tee', str(NO_TURBO)], input='1\n', text=True,
+                   stdout=subprocess.DEVNULL, check=True, timeout=10)
+    from run_sweep_case import check_frequency
+    return check_frequency('performance', 'pin_frequency')
+
+
+def normalized_config_sha256(kernel):
+    import hashlib
+    config = Path('/boot/config-' + kernel).read_text()
+    config = '\n'.join(line for line in config.splitlines() if not line.startswith('CONFIG_LOCALVERSION='))
+    return hashlib.sha256(config.encode()).hexdigest()
+
+
+def series_plan(plan, series):
+    """Plan view for one kernel series (identity differs only by kernel config)."""
+    view = dict(plan, series=series)
+    if plan.get('identities'):
+        view['identity'] = plan['identities'][series]
+    return view
+
+
 def git_head():
     return subprocess.check_output(['git', '-C', str(ROOT), 'rev-parse', 'HEAD'], text=True).strip()
 
@@ -168,14 +329,20 @@ def initialize(args, output):
     import node_sweep
     from protocol import identity
     require(not output.exists(), 'Dataset already exists')
-    require(os.uname().release in (kernel_release('6.6', 'cfs'), kernel_release('6.6', 'eevdf')),
-            'Boot a 6.6 test kernel first')
+    round2 = args.plan == 'round2'
+    series_allowed = ('6.6', '6.12') if round2 else ('6.6',)
+    require(os.uname().release in [kernel_release(s, v) for s in series_allowed for v in ('cfs', 'eevdf')],
+            'Boot a 6.6 test kernel first (round 2: any test kernel)')
+    frequency = pin_frequency() if round2 else None
     status = subprocess.check_output(['git', '-C', str(ROOT), 'status', '--porcelain'], text=True)
     require(not status.strip(), 'Run only from a clean committed checkout')
     end = datetime.fromisoformat(args.end)
     require(end.tzinfo is not None and end.timestamp() > time.time() + 600, 'End must be a future time with offset')
     start = os.uname().release.rsplit('-', 1)[1]
-    if args.smoke:
+    if round2:
+        blocks = smoke_round2_blocks(start) if args.smoke else build_round2_blocks(
+            start, exp1_repeats=args.exp1_repeats, exp3_repeats=args.exp3_repeats, seed=args.seed)
+    elif args.smoke:
         from experiment1_spec import all_cases
         known = {c['id']: c for c in all_cases()}
         pick = lambda *ids: [known[i] for i in ids]
@@ -195,7 +362,15 @@ def initialize(args, output):
     paths = [job['path'] for block in blocks for job in block['jobs']]
     require(len(paths) == len(set(paths)), 'Duplicate job paths')
     ctx = node_sweep.live_context()
-    plan = dict(controller='overnight', experiment='experiment1', series='6.6', dataset=output.name,
+    identities = None
+    if round2:
+        identities = {}
+        for series in ('6.6', '6.12'):
+            hashes = {normalized_config_sha256(kernel_release(series, v)) for v in ('cfs', 'eevdf')}
+            require(len(hashes) == 1, f'{series} CFS and EEVDF kernel configs differ')
+            identities[series] = dict(identity(ctx), normalized_kernel_config_sha256=hashes.pop())
+    plan = dict(controller='overnight', round=args.plan, frequency='performance' if round2 else None,
+                frequency_state_at_init=frequency, identities=identities, experiment='experiment1', series='6.6', dataset=output.name,
                 root=str(ROOT), output=str(output), created_unix=time.time(), commit=git_head(),
                 harness_sha256=code_hash(HERE), machine=node_sweep.machine(), hostname=ctx['hostname'],
                 identity=identity(ctx), initial_context=ctx, calibration=args.calibration,
@@ -208,7 +383,8 @@ def initialize(args, output):
     save(output / 'plan.json', plan)
     save(output / 'boots.json', {})
     save(output / 'progress.json', dict(status='ready', blocks={b['id']: dict(status='pending') for b in blocks},
-                                        jobs={}, failures=[], events=[], reboot_durations_s=[]))
+                                        jobs={}, failures=[], events=[], reboot_durations_s=[],
+                                        baseline_features={}, frequency_by_boot={}))
     write_status(plan, read(output / 'progress.json'), output)
     return plan
 
@@ -221,43 +397,70 @@ def run_job(plan, output, job, lock_fd, folder):
             '--calibration', str(plan['calibration']), '--code-hash', plan['harness_sha256'],
             '--hostname', plan['hostname'], '--deadline', str(plan['end_unix'] + 7200),
             '--min-seconds', str(plan['min_seconds']), '--min-jobs', str(plan['min_jobs']),
-            '--lock-fd', str(lock_fd), '--series', '6.6', '--experiment', 'experiment1',
+            '--lock-fd', str(lock_fd), '--series', job.get('series', '6.6'), '--experiment', 'experiment1',
             '--coverage-factor', str(plan['coverage_factor'])]
-    if job['variant'] == 'eevdf':
+    if job['variant'] == 'eevdf' and job['slice_ns'] is not None:
         args += ['--expect-base-slice-ns', str(job['slice_ns'])]
+    if plan.get('frequency'):
+        args += ['--expect-frequency', plan['frequency']]
+    if job.get('task_slice_ns') is not None:
+        args += ['--task-slice-ns', str(job['task_slice_ns'])]
     folder.mkdir(parents=True)
     with (folder / 'job.log').open('w') as log:
         subprocess.run(args, stdout=log, stderr=subprocess.STDOUT, check=True,
                        timeout=job_timeout(plan, job), pass_fds=(lock_fd,))
 
 
-def verify_job(plan, folder, job):
+def verify_job(plan, folder, job, expected_features=None):
     from experiment1_spec import _wakeup_metrics
     from protocol import identity, verify_planned_copy
     from run_sweep_case import check_stage_slice
-    validated = verify_planned_copy(folder, plan, job['variant'], job['repeat'], job['case'])
-    require(identity(read(folder / 'context.json')) == plan['identity'], 'Run identity differs from plan')
+    view = series_plan(plan, job.get('series', '6.6'))
+    validated = verify_planned_copy(folder, view, job['variant'], job['repeat'], job['case'])
+    require(identity(read(folder / 'context.json')) == view['identity'], 'Run identity differs from plan')
     require(read(folder / 'state.json')['status'] == 'complete', 'Worker did not finish successfully')
     for stage in ('warmup', 'measured'):
         meta = read(folder / stage / 'metadata.json')
         require(meta.get('coverage_factor') == plan['coverage_factor'], 'Coverage factor differs from plan')
-        if job['variant'] == 'eevdf':
+        if job['variant'] == 'eevdf' and job['slice_ns'] is not None:
             require(meta.get('base_slice_ns_expected') == job['slice_ns'], 'Slice metadata differs')
             check_stage_slice(folder / stage, job['slice_ns'])
+        if plan.get('frequency'):
+            for key in ('frequency_before', 'frequency_after'):
+                require(meta.get(key, {}).get('governor') == 'performance' and meta[key].get('no_turbo') == '1',
+                        f'{stage}: frequency not pinned ({key})')
+        if job.get('task_slice_ns') is not None:
+            evidence = meta.get('task_slice') or {}
+            require(evidence.get('readback', {}).get('runtime_ns') == job['task_slice_ns']
+                    and evidence.get('later', {}).get('runtime_ns') == job['task_slice_ns'],
+                    f'{stage}: per-task slice not verified')
+        else:
+            require('task_slice' not in meta, f'{stage}: unexpected per-task slice')
+        if expected_features is not None:
+            recorded = sorted(read(folder / stage / 'environment-before.json')['scheduler']['files']
+                              ['features']['value'].split())
+            require(recorded == expected_features, f'{stage}: recorded features differ from the condition')
     metrics = _wakeup_metrics(folder / 'measured', validated)
     ignored = (folder / 'dmesg-ignored.txt').read_text().splitlines()
+    measured = read(folder / 'measured' / 'metadata.json')
     return dict(p50_us=metrics['p50_us'], p99_us=metrics['p99_us'], max_us=metrics['max_us'],
+                **{key: metrics[key] for key in ('start_lat_p50_us', 'start_lat_p99_us', 'start_lat_max_us',
+                                                 'start_lat_count', 'start_lat_jobs_excluded_before_slice',
+                                                 'run_p50_us', 'run_min_us')},
+                task_slice_readback_ns=(measured.get('task_slice') or {}).get('readback', {}).get('runtime_ns'),
+                features=expected_features,
                 sample_count=metrics['sample_count'], row_count=metrics['row_count'],
                 zero_wu_lat_excluded=metrics['zero_wu_lat_excluded'], status_metric=metrics['status'],
                 completion_p99_us=validated['p99_us'], missed_fraction=validated['missed_fraction'],
                 dmesg_ignored=ignored)
 
 
-def attempt_job(plan, output, progress, job, lock_fd):
+def attempt_job(plan, output, progress, job, lock_fd, baseline=None):
     record = progress['jobs'].setdefault(job['path'], dict(
         experiment=job['experiment'], variant=job['variant'], repeat=job['repeat'], case_id=job['case']['id'],
         workers=job['case']['workers'], period_ms=job['case']['period_us'] // 1000,
         work_us=job['case']['work_us'], slice_ns=job['slice_ns'], attempts=0, status='pending',
+        series=job.get('series', '6.6'), condition=job.get('condition'), task_slice_ns=job.get('task_slice_ns'),
         nominal_s=job_nominal(plan, job)))
     folder = output / job['path']
     if folder.exists():  # interrupted by a crash or unplanned reboot: counts as a failed attempt
@@ -270,10 +473,13 @@ def attempt_job(plan, output, progress, job, lock_fd):
         record.update(status='running', started_unix=time.time())
         save(output / 'progress.json', progress)
         try:
-            if job['variant'] == 'eevdf':
+            expected = None
+            if job['variant'] == 'eevdf' and job['slice_ns'] is not None:
                 set_slice(job['slice_ns'])
+            if baseline is not None:
+                expected = apply_features(baseline, job.get('features', []))
             run_job(plan, output, job, lock_fd, folder)
-            record.update(verify_job(plan, folder, job))
+            record.update(verify_job(plan, folder, job, expected))
             record.update(status='done', finished_unix=time.time(),
                           duration_s=time.time() - record['started_unix'])
             save(output / 'progress.json', progress)
@@ -290,17 +496,23 @@ def attempt_job(plan, output, progress, job, lock_fd):
             progress['failures'].append(dict(path=job['path'], attempt=record['attempts'], at=time.time(),
                                              error=text[:600], kept=str(moved.relative_to(output)) if moved else None))
             print(f'FAILED attempt {record["attempts"]} {job["path"]}: {text[:300]}', flush=True)
-            # Recover a sane slice state before any retry.
-            if job['variant'] == 'eevdf':
-                try:
-                    set_slice(DEFAULT_SLICE)
-                except Exception:
-                    pass
+            # Recover a sane slice and feature state before any retry.
+            try:
+                restore_defaults(baseline)
+            except Exception:
+                pass
     record.update(status='skipped', reason='failed twice', finished_unix=time.time())
     save(output / 'progress.json', progress)
 
 
 # ---------------------------------------------------------------- status and report
+
+def restore_defaults(baseline):
+    if booted_key() == ('6.6', 'eevdf'):
+        set_slice(DEFAULT_SLICE)
+    if baseline is not None:
+        apply_features(baseline, [])
+
 
 def write_status(plan, progress, output):
     lines = [f"# Overnight run `{plan['dataset']}`", '',
@@ -312,22 +524,25 @@ def write_status(plan, progress, output):
              f"- Hard end {now_text(plan['end_unix'])}; kernel now `{os.uname().release}`", '']
     if progress.get('error'):
         lines += [f"**Controller error:** {progress['error']}", '']
+    if plan.get('frequency'):
+        lines.insert(-1, f"- CPU 2 frequency: governor {plan['frequency']}, turbo off (applied and checked every boot and stage)")
     lines += ['| Block | Kernel | Slice | Done | Failed/skipped | Start | End | Note |', '|---|---|---|---|---|---|---|---|']
     for block in plan['blocks']:
         state = progress['blocks'][block['id']]
         records = [progress['jobs'].get(j['path'], {}) for j in block['jobs']]
         done = sum(r.get('status') == 'done' for r in records)
         skipped = sum(r.get('status') == 'skipped' for r in records)
-        lines.append(f"| {block['id']} ({block['group']}) | {block['variant']} | {block.get('slice_ns') or ''} | "
+        lines.append(f"| {block['id']} ({block['group']}) | {block.get('series', '6.6')}-{block['variant']} | {block.get('slice_ns') or ''} | "
                      f"{done}/{len(block['jobs'])} | {skipped} | "
                      f"{now_text(state['started_unix']) if state.get('started_unix') else ''} | "
                      f"{now_text(state['finished_unix']) if state.get('finished_unix') else ''} | "
                      f"{state['status']}{': ' + state['reason'] if state.get('reason') else ''} |")
     estimate = time.time()
     for block in plan['blocks']:
-        if progress['blocks'][block['id']]['status'] in ('pending', 'running') and block['group'] == 'main':
+        if progress['blocks'][block['id']]['status'] in ('pending', 'running') and (
+                block['group'] == 'main' or plan.get('round') == 'round2'):
             estimate += block_remaining(plan, progress, block)
-    lines += ['', f"Rough estimated finish of main blocks: {now_text(estimate)}", '']
+    lines += ['', f"Rough estimated finish ({'all blocks, excluding reboots' if plan.get('round') == 'round2' else 'main blocks'}): {now_text(estimate)}", '']
     if progress.get('reboot_durations_s'):
         lines.append(f"Reboots: {len(progress['reboot_durations_s'])}, durations (s): "
                      + ', '.join(str(round(x)) for x in progress['reboot_durations_s']))
@@ -376,23 +591,35 @@ def run(output, lock_fd):
         if pending:
             progress['reboot_durations_s'].append(time.time() - pending['requested_unix'])
             event(output, progress, f"Booted {os.uname().release} after planned reboot")
-        require(os.uname().release in (kernel_release('6.6', 'cfs'), kernel_release('6.6', 'eevdf')),
-                'Not on a 6.6 test kernel')
+        round2 = plan.get('round') == 'round2'
+        allowed = [kernel_release(s, v) for s in (('6.6', '6.12') if round2 else ('6.6',)) for v in ('cfs', 'eevdf')]
+        require(os.uname().release in allowed, f'Not on a planned test kernel: {os.uname().release}')
         require(git_head() == plan['commit'] and code_hash(HERE) == plan['harness_sha256'],
                 'Checkout differs from the planned commit/harness')
-        node_sweep.boot_checks(plan, output)
-        current = os.uname().release.rsplit('-', 1)[1]
-        if current == 'eevdf':
-            set_slice(DEFAULT_SLICE)
+        key = booted_key()
+        baseline = None
+        if round2:
+            # First sight of this boot: record the kernel's default features before any toggle.
+            boot = node_sweep.boot_id()
+            if boot not in progress['baseline_features']:
+                progress['baseline_features'][boot] = sorted(features())
+                save(output / 'progress.json', progress)
+            baseline = set(progress['baseline_features'][boot])
+            progress['frequency_by_boot'][boot] = pin_frequency()
+            save(output / 'progress.json', progress)
+        node_sweep.boot_checks(series_plan(plan, key[0]), output)
+        current = key[1]
+        restore_defaults(baseline)
         progress.update(status='running', pid=os.getpid())
         save(output / 'progress.json', progress)
         for index, block in enumerate(plan['blocks']):
             state = progress['blocks'][block['id']]
             if state['status'] in ('done', 'skipped'):
                 continue
+            block_key = (block.get('series', '6.6'), block['variant'])
             if state['status'] == 'pending':
                 remaining = block_remaining(plan, progress, block)
-                need = remaining + (reboot_estimate(progress) if block['variant'] != current else 0)
+                need = remaining + (reboot_estimate(progress) if block_key != key else 0)
                 if block['group'] != 'main':
                     # A bonus repeat runs only if all its blocks fit, including the next switch.
                     rest = [b for b in plan['blocks'][index + 1:] if b['group'] == block['group']]
@@ -405,17 +632,16 @@ def run(output, lock_fd):
                     event(output, progress, f"Skipped {block['id']}: needs ~{need / 60:.0f} min")
                     write_status(plan, progress, output)
                     continue
-                if block['variant'] != current:
-                    if current == 'eevdf':
-                        set_slice(DEFAULT_SLICE)
-                    event(output, progress, f"Rebooting into {block['variant']} for {block['id']}")
+                if block_key != key:
+                    restore_defaults(baseline)
+                    event(output, progress, f"Rebooting into {block_key[0]}-{block_key[1]} for {block['id']}")
                     write_status(plan, progress, output)
-                    node_sweep.request_reboot(output, progress, block['variant'], '6.6')
+                    node_sweep.request_reboot(output, progress, block['variant'], block_key[0])
                     return 0
                 state.update(status='running', started_unix=time.time(),
                              estimate_s=remaining)
                 event(output, progress, f"Started {block['id']} (estimate {remaining / 60:.0f} min)")
-            require(block['variant'] == current, f"Block {block['id']} is running on the wrong kernel")
+            require(block_key == key, f"Block {block['id']} is running on the wrong kernel")
             for job in block['jobs']:
                 record = progress['jobs'].get(job['path'], {})
                 if record.get('status') in ('done', 'skipped'):
@@ -427,16 +653,14 @@ def run(output, lock_fd):
                     continue
                 progress['current'] = job['path']
                 write_status(plan, progress, output)
-                attempt_job(plan, output, progress, job, lock_fd)
+                attempt_job(plan, output, progress, job, lock_fd, baseline)
                 make_report(output, figures=False)
                 write_status(plan, progress, output)
-            if current == 'eevdf':
-                set_slice(DEFAULT_SLICE)
+            restore_defaults(baseline)
             state.update(status='done', finished_unix=time.time())
             event(output, progress, f"Finished {block['id']}")
             make_report(output, figures=True)
-        if current == 'eevdf':
-            set_slice(DEFAULT_SLICE)
+        restore_defaults(baseline)
         progress.update(status='complete', finished_unix=time.time(), current=None)
         event(output, progress, f"Chain complete on {os.uname().release}; service disabled")
         make_report(output, figures=True)
@@ -447,8 +671,8 @@ def run(output, lock_fd):
         progress.update(status='failed', error=f'{error}', traceback=traceback.format_exc()[-3000:])
         save(output / 'progress.json', progress)
         try:
-            if os.uname().release.endswith('eevdf'):
-                set_slice(DEFAULT_SLICE)
+            boot = progress.get('baseline_features', {}).get(open('/proc/sys/kernel/random/boot_id').read().strip())
+            restore_defaults(set(boot) if boot else None)
         except Exception:
             pass
         write_status(plan, progress, output)
@@ -523,6 +747,7 @@ def main(argv=None):
     init.add_argument('--exp2-repeats', type=int, default=2)
     init.add_argument('--exp3-repeats', type=int, default=2)
     init.add_argument('--smoke', action='store_true', help='Tiny plan covering every code path and one reboot')
+    init.add_argument('--plan', choices=('round1', 'round2'), default='round1')
     for name in ('run', 'install-service', 'status'):
         commands.add_parser(name).add_argument('dataset', type=dataset_name)
     args = parser.parse_args(argv)
