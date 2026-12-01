@@ -22,9 +22,31 @@ from sweep import (analyze_run, experiment_cases, code_hash, file_hashes, make_c
 
 ROOT = Path(__file__).resolve().parents[2]
 SLICE_PATH = '/sys/kernel/debug/sched/base_slice_ns'
-# The only kernel-log change tolerated during a case (pilot false failure).
-ALLOWED_DMESG = re.compile(r'^\[\s*\d+\.\d+\] perf: interrupt took too long \(\d+ > \d+\), '
-                           r'lowering kernel\.perf_event_max_sample_rate to \d+$')
+# The only kernel-log changes tolerated during a case: the perf sample-rate
+# notice (pilot false failure) and systemd's memfd notice caused by SSH logins.
+ALLOWED_DMESG = (
+    re.compile(r'^\[\s*\d+\.\d+\] perf: interrupt took too long \(\d+ > \d+\), '
+               r'lowering kernel\.perf_event_max_sample_rate to \d+$'),
+    re.compile(r'^\[\s*\d+\.\d+\] systemd\[\d+\]: memfd_create\(\) called without MFD_EXEC '
+               r'or MFD_NOEXEC_SEAL set$'),
+)
+CPUFREQ = Path('/sys/devices/system/cpu/cpu2/cpufreq')
+NO_TURBO = Path('/sys/devices/system/cpu/intel_pstate/no_turbo')
+
+
+def frequency_state():
+    def value(path):
+        return path.read_text().strip() if path.exists() else None
+    return dict(governor=value(CPUFREQ / 'scaling_governor'), no_turbo=value(NO_TURBO),
+                min_khz=value(CPUFREQ / 'scaling_min_freq'), max_khz=value(CPUFREQ / 'scaling_max_freq'))
+
+
+def check_frequency(expected, label):
+    """expected='performance': governor performance on CPU 2 and turbo off."""
+    state = frequency_state()
+    if expected == 'performance' and (state['governor'] != 'performance' or state['no_turbo'] != '1'):
+        raise RuntimeError(f'{label}: CPU 2 frequency not pinned: {state}')
+    return state
 
 
 def dmesg_changes(before, after):
@@ -34,7 +56,7 @@ def dmesg_changes(before, after):
     if not after.startswith(before):
         raise RuntimeError('Kernel log was rewritten or rotated during case; inspect before continuing')
     added = [line for line in after[len(before):].split('\n') if line.strip()]
-    unexpected = [line for line in added if not ALLOWED_DMESG.match(line.strip())]
+    unexpected = [line for line in added if not any(p.match(line.strip()) for p in ALLOWED_DMESG)]
     if unexpected:
         raise RuntimeError(f'Kernel logs changed during case: {unexpected[:3]}')
     return added
@@ -117,7 +139,7 @@ def context():
                 'offline_siblings': sorted(siblings)}
     paths = [Path('/sys/devices/system/cpu/cpu2/cpufreq') / key for key in
              ('scaling_driver', 'scaling_governor', 'scaling_min_freq', 'scaling_max_freq')]
-    paths += [Path('/sys/devices/system/cpu/online'), Path('/sys/devices/system/cpu/smt/control')]
+    paths += [Path('/sys/devices/system/cpu/online'), Path('/sys/devices/system/cpu/smt/control'), NO_TURBO]
     settings.update({str(p): p.read_text().strip() if p.exists() else None for p in paths})
     pins = dict(line.split('=', 1) for line in (ROOT / 'configs/rt-app-source.env').read_text().splitlines())
     tree = ROOT / 'work/rt-app'
@@ -137,7 +159,7 @@ def context():
                 normalized_kernel_config_sha256=hashlib.sha256(config.encode()).hexdigest())
 
 
-def run_stage(path, config, meta, deadline):
+def run_stage(path, config, meta, deadline, *, task_slice_ns=None, frequency=None):
     path.mkdir()
     save(path / 'workload.json', config)
     meta['config_sha256'] = hashlib.sha256((path / 'workload.json').read_bytes()).hexdigest()
@@ -151,9 +173,17 @@ def run_stage(path, config, meta, deadline):
                                    start_new_session=True)
         meta['pid'] = process.pid
         try:
+            if frequency:
+                meta['frequency_before'] = check_frequency(frequency, path.name + ' before')
             meta['threads'] = threads(process.pid, meta['case']['workers'] + 1)
             verify_stage_threads(process.pid, meta)
+            if task_slice_ns is not None:
+                from task_slice import apply_after_start
+                periodic = [t['tid'] for t in meta['threads'] if t['name'] == 'periodic-0']
+                meta['task_slice'] = apply_after_start(process.pid, periodic[0], task_slice_ns)
             process.wait(timeout=timeout)
+            if frequency:
+                meta['frequency_after'] = check_frequency(frequency, path.name + ' after')
         finally:
             if process.poll() is None:
                 process.terminate()
@@ -188,6 +218,10 @@ def main():
                         help='Hog loop sizing factor; omitted keeps the historical default')
     parser.add_argument('--expect-base-slice-ns', type=int, default=None,
                         help='EEVDF only: require and record this base_slice_ns')
+    parser.add_argument('--expect-frequency', choices=('performance',), default=None,
+                        help='Require CPU 2 governor performance and turbo off before and after each stage')
+    parser.add_argument('--task-slice-ns', type=int, default=None,
+                        help='EEVDF >= 6.12: set the periodic thread slice with sched_setattr(sched_runtime)')
     args = parser.parse_args()
     selected = find_case(args.experiment, args.case)
     if len(selected) != 1:
@@ -213,6 +247,12 @@ def main():
                 if args.variant != 'eevdf' or read_slice() != args.expect_base_slice_ns:
                     raise RuntimeError('base_slice_ns differs from the value the controller set')
                 common['base_slice_ns_expected'] = args.expect_base_slice_ns
+            if args.task_slice_ns is not None:
+                if args.variant != 'eevdf' or args.series == '6.6':
+                    raise RuntimeError('A per-task slice needs EEVDF on Linux >= 6.12')
+                common['task_slice_ns_requested'] = args.task_slice_ns
+            if args.expect_frequency:
+                common['frequency_expected'] = args.expect_frequency
             save(out / 'context.json', common)
             before = command('sudo', '-n', 'dmesg')
             (out / 'dmesg-before.txt').write_text(before + '\n')
@@ -231,7 +271,8 @@ def main():
                     meta = dict(common, case=case, repeat=args.repeat, warmup=warmup,
                                 calibration=args.calibration, min_seconds=args.min_seconds,
                                 min_jobs=args.min_jobs, **extra)
-                    results[name] = run_stage(out / name, config, meta, args.deadline)
+                    results[name] = run_stage(out / name, config, meta, args.deadline,
+                                              task_slice_ns=args.task_slice_ns, frequency=args.expect_frequency)
                     if args.expect_base_slice_ns is not None:
                         check_stage_slice(out / name, args.expect_base_slice_ns)
             finally:

@@ -123,6 +123,34 @@ def _settings_by_kernel(rows):
     return settings_by_kernel, signatures
 
 
+def start_lateness(rows, period_us, from_monotonic_us=None):
+    """Job start minus intended release, for every job (no rows dropped).
+
+    rt-app's absolute timer releases job k at t_first + k*period. Each row
+    gives t_next = start + run + slack (timer target after that job), so
+    t_first is estimated per row and the median taken; the spread is kept as
+    a check. Job 0 has no timer before it and is not counted. With
+    from_monotonic_us, only jobs released at or after that time count.
+    """
+    estimates = sorted(r['start'] + r['run'] + r['slack'] - (k + 1) * period_us for k, r in enumerate(rows))
+    t_first = estimates[len(estimates) // 2]
+    check(estimates[len(estimates) // 100] - t_first >= -20 and estimates[-len(estimates) // 100 - 1] - t_first <= 20,
+          'rt-app rows do not fit an absolute release grid')
+    late = [r['start'] - (t_first + k * period_us) for k, r in enumerate(rows)
+            if k >= 1 and (from_monotonic_us is None or t_first + k * period_us >= from_monotonic_us)]
+    check(late and min(late) >= -20, 'Job started before its release')
+    ordered = sorted(late)
+
+    def percentile(q):
+        return ordered[math.ceil(q * len(ordered)) - 1]
+
+    runs = sorted(r['run'] for r in rows)
+    return dict(start_lat_count=len(late), start_lat_p50_us=percentile(.5), start_lat_p99_us=percentile(.99),
+                start_lat_max_us=ordered[-1], start_lat_jobs_excluded_before_slice=len(rows) - 1 - len(late),
+                release_grid_spread_us=[estimates[0] - t_first, estimates[-1] - t_first],
+                run_p50_us=runs[len(runs) // 2], run_min_us=runs[0])
+
+
 def _wakeup_metrics(path, validated_metrics):
     from sweep import read_rows
 
@@ -140,6 +168,8 @@ def _wakeup_metrics(path, validated_metrics):
     values = [row['wu_lat'] for row in rows]
     check(all(value >= 0 for value in values), 'Negative wu_lat is invalid')
     included = sorted(value for value in values if value > 0)
+    applied = metadata.get('task_slice', {}).get('applied_monotonic_us')
+    lateness = start_lateness(rows, case['period_us'], applied)
 
     def percentile(q):
         return included[math.ceil(q * len(included)) - 1] if included else None
@@ -154,7 +184,7 @@ def _wakeup_metrics(path, validated_metrics):
                 status='ok' if included else 'no_positive_wu_lat',
                 boot_id=metadata.get('boot_id'), scheduler_settings=settings,
                 scheduler_settings_sha256=scheduler_signature(settings),
-                environment_validation=environment)
+                environment_validation=environment, **lateness)
 
 
 def analyze_wakeup_run(path):
