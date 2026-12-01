@@ -188,3 +188,42 @@ directories unchanged.
 
 All measurements from before the fresh restart remain untrusted and are not
 imported or resumed by this workflow.
+
+## Overnight chain (`overnight.py`)
+
+`overnight.py` runs Exp 1 (period sweep, default 3 repeats), Exp 2 (EEVDF
+`base_slice_ns` 0.75/1.5 ms), Exp 3 (burst sizes at 50 ms), then optional extra
+Exp 1 repeats, all on the 6.6 kernels in one `results/NAME/` directory. It uses
+`run_sweep_case.py` for each job and `node_sweep`'s reboot and boot-check
+helpers, under its own `cis7000-overnight.service` (leave `cis7000-sweep.service`
+disabled). It starts from the booted kernel and orders blocks to minimize reboots.
+
+- A block (experiment, repeat, kernel, slice) starts only if its estimate
+  (observed durations, else 3x nominal) plus any reboot ends before `--end`.
+  A bonus repeat starts only if all its blocks fit.
+- A failed job is retried once, then skipped; failed attempts are kept as
+  `run-N.failed-K` and listed in `STATUS.md`.
+- For EEVDF jobs the controller sets `base_slice_ns` (3000000 except Exp 2), the
+  worker requires it in metadata and both environment snapshots, and the
+  default is restored after each block and at the end.
+- The kernel-log check tolerates only `perf: interrupt took too long ... lowering
+  kernel.perf_event_max_sample_rate ...`; each ignored line is saved in
+  `dmesg-ignored.txt` and listed in `STATUS.md`.
+- `--coverage-factor` (default 4 here; 8 elsewhere) sizes hog loops. Every run
+  still fails unless every hog covers the periodic task's whole interval.
+- After each job: `exp{1,2,3}-runs.csv` / `-cases.csv` and `STATUS.md`; after each
+  block: PNG figures (system `python3-matplotlib`). At the end the service
+  disables itself; the GRUB default is never changed.
+
+```sh
+python3 -B benchmarks/rt-app/overnight.py init NAME --end 2026-12-01T11:30:00+00:00 \
+  --calibration "$CALIBRATION" --calibration-note "how it was measured"
+python3 -B benchmarks/rt-app/overnight.py install-service NAME
+sudo systemctl start cis7000-overnight.service
+cat results/NAME/STATUS.md
+```
+
+`--smoke` builds a tiny plan (one job per new code path on both kernels, one
+reboot). Remove its unit (`sudo systemctl disable cis7000-overnight.service`,
+`sudo rm /etc/systemd/system/cis7000-overnight.service`, `daemon-reload`)
+before installing the real dataset.
