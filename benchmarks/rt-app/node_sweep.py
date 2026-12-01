@@ -148,6 +148,7 @@ def initialize(args, output):
                 allocation_expiration=args.deadline, allocation_deadline=expires,
                 deadline=cutoff, download_margin_minutes=args.download_margin_minutes,
                 min_free_bytes=int(args.min_free_gib * 1024 ** 3),
+                coverage_factor=getattr(args, 'coverage_factor', None),
                 cases=selected, workloads=workloads(),
                 protocol='Paired kernel batches, order reversed each repeat; same seeded case order. '
                          'Separate warmup and smoke checks per boot; node-local storage. '
@@ -380,6 +381,8 @@ def run_case(plan, output, relative, variant, repeat, case, lock_fd):
     args += ['--series', plan.get('series', '6.6')]
     if plan.get('experiment'):
         args += ['--experiment', plan['experiment']]
+    if plan.get('coverage_factor') is not None:
+        args += ['--coverage-factor', str(plan['coverage_factor'])]
     budget = sum(timeout_seconds(make_config(case, plan['calibration'], warmup=w,
                      min_seconds=plan['min_seconds'], min_jobs=plan['min_jobs'],
                      experiment=plan.get('experiment')))
@@ -628,6 +631,8 @@ def main(argv=None):
     init.add_argument('--min-seconds', type=float, default=30)
     init.add_argument('--min-jobs', type=int, default=1000)
     init.add_argument('--seed', type=int, default=7000)
+    init.add_argument('--coverage-factor', type=int, default=None,
+                      help='Hog loop sizing factor saved in the plan (default: historical 8)')
     all_case_ids = sorted({c['id'] for kind in ('sweep', 'experiment1') for c in experiment_cases(kind)})
     init.add_argument('--case-ids', nargs='+', metavar='CASE', choices=all_case_ids)
     init.add_argument('--workers', type=int, nargs='+', choices=(0, 1, 2, 4, 8, 16),

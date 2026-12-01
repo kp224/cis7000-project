@@ -52,13 +52,18 @@ def experiment_cases(experiment=None):
     raise ValueError('Unknown experiment protocol')
 
 
-def make_config(case, calibration, *, warmup=False, min_seconds=30, min_jobs=1000, experiment=None):
+def make_config(case, calibration, *, warmup=False, min_seconds=30, min_jobs=1000, experiment=None,
+                coverage_factor=BACKGROUND_COVERAGE_FACTOR):
     c, p, workers = (case[k] for k in ('work_us', 'period_us', 'workers'))
     if not (0 < c < p and workers in COUNTS and calibration > 0
             and min_seconds > 0 and min_jobs > 0):
         raise ValueError('Invalid workload, calibration, or measurement length')
+    # Per-dataset hog sizing. The default keeps older datasets reproducible;
+    # the per-run coverage check in analyze_run rejects any too-small value.
+    check(type(coverage_factor) is int and 1 <= coverage_factor <= 64, 'Invalid background coverage factor')
     if experiment == 'experiment1':
-        check(case in experiment_cases(experiment), 'Case is not in the Experiment 1 matrix')
+        from experiment1_spec import validate_case
+        check(validate_case(case) == case, 'Case is not in the Experiment 1 matrix')
     elif experiment not in (None, 'sweep'):
         raise ValueError('Unknown experiment protocol')
     # Separate warmups. Measured runs contain >=1,000 jobs and >=30 seconds
@@ -72,7 +77,7 @@ def make_config(case, calibration, *, warmup=False, min_seconds=30, min_jobs=100
     # CPU frequency. A live m510 diagnostic exhausted the old 2x budget before
     # the foreground finished. Include the initial delay and a generous margin;
     # actual log coverage remains mandatory, never inferred from this estimate.
-    background_loops = (math.ceil(BACKGROUND_COVERAGE_FACTOR *
+    background_loops = (math.ceil(coverage_factor *
                                   (DELAY_US + loops * max(p, c * (workers + 1))) /
                                   (max(1, workers) * BACKGROUND_US)) + 1000)
     max_rows = max(loops, background_loops if workers else 0)
@@ -158,7 +163,8 @@ def analyze_run(path):
     check(hashlib.sha256(raw).hexdigest() == meta['config_sha256'], 'Config checksum')
     expected = make_config(meta['case'], meta['calibration'], warmup=meta['warmup'],
                            min_seconds=meta['min_seconds'], min_jobs=meta['min_jobs'],
-                           experiment=meta.get('experiment'))
+                           experiment=meta.get('experiment'),
+                           coverage_factor=meta.get('coverage_factor', BACKGROUND_COVERAGE_FACTOR))
     check(config == expected, 'Config differs from declared case')
     phase = config['tasks']['periodic']['phases']['work']
     check(list(phase) == ['run', 'timer'], 'Periodic events must be run then timer')
@@ -192,7 +198,8 @@ def analyze_run(path):
                          config['tasks']['background']['loop'], BACKGROUND_US, 0,
                          meta['calibration'])
         check(busy[0]['start'] <= start and busy[-1]['end'] >= end,
-              f'{name}: competition did not cover entire foreground interval')
+              f'{name}: hog coverage failed; competition did not cover entire foreground interval '
+              f'(hog {busy[0]["start"]}..{busy[-1]["end"]}, periodic {start}..{end})')
         per_worker[name] = sum(r['start'] >= start and r['end'] <= end for r in busy) / interval
     latency = [p - r['slack'] for r in rows]
     check(min(latency) >= 0, 'Negative completion latency')
