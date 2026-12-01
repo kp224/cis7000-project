@@ -40,3 +40,44 @@ class OvernightSupportTest(unittest.TestCase):
 
 if __name__ == '__main__':
     unittest.main()
+
+
+class OvernightPlanTest(unittest.TestCase):
+    def test_blocks_alternate_kernels_and_minimize_reboots(self):
+        from overnight import build_blocks
+        blocks = build_blocks('cfs')
+        order = [(b['experiment'], b['repeat'], b['variant'], b['slice_ns']) for b in blocks]
+        self.assertEqual([o[2] for o in order if o[0] == 'exp1' and o[1] <= 3],
+                         ['cfs', 'eevdf', 'eevdf', 'cfs', 'cfs', 'eevdf'])
+        self.assertEqual([o[3] for o in order if o[0] == 'exp2'], [750000, 1500000, 1500000, 750000])
+        main = [b for b in blocks if b['group'] == 'main']
+        switches = sum(a['variant'] != b['variant'] for a, b in zip(main, main[1:]))
+        self.assertEqual(switches, 5)
+        self.assertEqual([b['variant'] for b in blocks if b['group'] == 'bonus-r4'], ['eevdf', 'cfs'])
+        counts = {}
+        for b in main:
+            counts[b['experiment']] = counts.get(b['experiment'], 0) + len(b['jobs'])
+        self.assertEqual(counts, dict(exp1=24 * 6, exp2=8 * 4, exp3=12 * 4))
+        self.assertTrue(all(j['slice_ns'] == 3000000 for b in blocks for j in b['jobs']
+                            if j['variant'] == 'eevdf' and j['experiment'] != 'exp2'))
+        self.assertTrue(all(j['slice_ns'] is None for b in blocks for j in b['jobs'] if j['variant'] == 'cfs'))
+        paths = [j['path'] for b in blocks for j in b['jobs']]
+        self.assertEqual(len(paths), len(set(paths)))
+
+    def test_report_writes_case_summaries(self):
+        import json, tempfile, csv
+        import overnight_report
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            jobs = {}
+            for repeat, p99 in ((1, 100), (2, 300)):
+                jobs[f'exp1/cfs/x/run-{repeat}'] = dict(status='done', experiment='exp1', variant='cfs', slice_ns=None,
+                                                         workers=4, period_ms=10, work_us=1000, repeat=repeat,
+                                                         p50_us=10, p99_us=p99, max_us=900)
+            (root / 'progress.json').write_text(json.dumps(dict(jobs=jobs)))
+            sys.argv = ['x', str(root), '--no-figures']
+            overnight_report.main()
+            rows = list(csv.DictReader((root / 'exp1-cases.csv').open()))
+            self.assertEqual(len(rows), 1)
+            self.assertEqual((rows[0]['p99_us_median'], rows[0]['p99_us_min'], rows[0]['p99_us_max'], rows[0]['repeats']),
+                             ('200.0', '100', '300', '2'))
