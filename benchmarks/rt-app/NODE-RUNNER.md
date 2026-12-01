@@ -227,3 +227,37 @@ cat results/NAME/STATUS.md
 reboot). Remove its unit (`sudo systemctl disable cis7000-overnight.service`,
 `sudo rm /etc/systemd/system/cis7000-overnight.service`, `daemon-reload`)
 before installing the real dataset.
+
+### Round 2 (`--plan round2`)
+
+`overnight.py init NAME --plan round2` builds: Exp 1 (24 cases, 4 repeats,
+kernel order alternating), mechanism tests on 6.6 (`mech/`: CFS `base`,
+`NO_WAKEUP_PREEMPTION`, `NO_GENTLE_FAIR_SLEEPERS`; EEVDF `base`, 3 ms + `HRTICK`,
+0.75 ms + `HRTICK`), the RQ2 pilot on 6.12 (`rq2/`: CFS `base`; EEVDF default and
+per-task slices 100/500/1000 µs), then Exp 3 again. Mechanism and RQ2 blocks hold
+all conditions of one kernel in one boot, interleaved per case and repeat. The
+RQ2 pair and each Exp 3 repeat pair start only if both blocks fit.
+
+- **Frequency:** at init and at every boot the controller sets CPU 2's governor
+  to `performance` and `intel_pstate/no_turbo` to 1; each stage checks both
+  before and after, and both are part of the run identity.
+- **Features:** the first time it sees a boot, the controller saves the kernel's
+  default `sched/features`. Before each job it restores that baseline for
+  `WAKEUP_PREEMPTION`, `GENTLE_FAIR_SLEEPERS` and `HRTICK`, applies the job's
+  toggles, and checks the full set. The recorded set must match the condition.
+  Defaults are restored after each job failure, each block, and at the end.
+- **Per-task slice (6.12 EEVDF):** `run_sweep_case.py --task-slice-ns` waits
+  until the periodic thread has run 100 µs (rt-app resets attributes at its first
+  loop), calls `sched_setattr(sched_runtime)` (`task_slice.py`), then reads it back
+  immediately and 0.3 s later. Jobs released before it was applied are not
+  counted in start lateness.
+- **dmesg:** besides the perf line, `systemd[N]: memfd_create() called without
+  MFD_EXEC or MFD_NOEXEC_SEAL set` (caused by SSH logins) is ignored and recorded.
+- **Start lateness** (`start_lat_*`): job start minus intended release, for every
+  job, including jobs that overran and never slept. Releases come from
+  rt-app's absolute timer grid, `t_first + k*period`, with `t_first` estimated
+  from `start + run + slack`. `wu_lat` (zero rows dropped) is kept beside it.
+  `reanalyze_lateness.py ROOT` adds this metric to finished datasets offline.
+- **Calibration caveat:** at a fixed 2.0 GHz, rt-app's `ldexp` loop takes
+  81–85 ns per loop when the periodic thread runs alone, but 34 ns when it
+  shares CPU 2 with rt-app hog threads. Check `run_p50_us`.
