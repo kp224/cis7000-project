@@ -9,6 +9,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import re
 import subprocess
 import sys
 import time
@@ -20,6 +21,42 @@ from sweep import (analyze_run, experiment_cases, code_hash, file_hashes, make_c
                    timeout_seconds)
 
 ROOT = Path(__file__).resolve().parents[2]
+SLICE_PATH = '/sys/kernel/debug/sched/base_slice_ns'
+# The only kernel-log change tolerated during a case (pilot false failure).
+ALLOWED_DMESG = re.compile(r'^\[\s*\d+\.\d+\] perf: interrupt took too long \(\d+ > \d+\), '
+                           r'lowering kernel\.perf_event_max_sample_rate to \d+$')
+
+
+def dmesg_changes(before, after):
+    """Return the ignored new lines; raise on any other kernel-log change."""
+    if after == before:
+        return []
+    if not after.startswith(before):
+        raise RuntimeError('Kernel log was rewritten or rotated during case; inspect before continuing')
+    added = [line for line in after[len(before):].split('\n') if line.strip()]
+    unexpected = [line for line in added if not ALLOWED_DMESG.match(line.strip())]
+    if unexpected:
+        raise RuntimeError(f'Kernel logs changed during case: {unexpected[:3]}')
+    return added
+
+
+def find_case(experiment, case_id):
+    if experiment == 'experiment1':
+        from experiment1_spec import all_cases
+        return [case for case in all_cases() if case['id'] == case_id]
+    return [case for case in experiment_cases(experiment) if case['id'] == case_id]
+
+
+def read_slice():
+    return int(subprocess.check_output(['sudo', '-n', 'cat', SLICE_PATH], text=True, timeout=10).strip())
+
+
+def check_stage_slice(stage, expected):
+    """The recorded environment must show the slice the controller set."""
+    for name in ('environment-before.json', 'environment-after.json'):
+        record = json.loads((stage / name).read_text())['scheduler']['files']['base_slice_ns']
+        if not record['available'] or int(record['value']) != expected:
+            raise RuntimeError(f'{stage.name}/{name}: base_slice_ns is {record.get("value")}, expected {expected}')
 
 
 @contextmanager
@@ -147,8 +184,12 @@ def main():
     parser.add_argument('--min-seconds', type=float, default=30)
     parser.add_argument('--min-jobs', type=int, default=1000)
     parser.add_argument('--lock-fd', type=int, help=argparse.SUPPRESS)
+    parser.add_argument('--coverage-factor', type=int, default=None,
+                        help='Hog loop sizing factor; omitted keeps the historical default')
+    parser.add_argument('--expect-base-slice-ns', type=int, default=None,
+                        help='EEVDF only: require and record this base_slice_ns')
     args = parser.parse_args()
-    selected = [case for case in experiment_cases(args.experiment) if case['id'] == args.case]
+    selected = find_case(args.experiment, args.case)
     if len(selected) != 1:
         parser.error('Case does not belong to the selected experiment')
     out = args.output.resolve()
@@ -168,6 +209,10 @@ def main():
                 raise RuntimeError('Wrong kernel or allocated node')
             if common['harness_sha256'] != args.code_hash:
                 raise RuntimeError('Harness changed since plan creation')
+            if args.expect_base_slice_ns is not None:
+                if args.variant != 'eevdf' or read_slice() != args.expect_base_slice_ns:
+                    raise RuntimeError('base_slice_ns differs from the value the controller set')
+                common['base_slice_ns_expected'] = args.expect_base_slice_ns
             save(out / 'context.json', common)
             before = command('sudo', '-n', 'dmesg')
             (out / 'dmesg-before.txt').write_text(before + '\n')
@@ -179,20 +224,25 @@ def main():
             results = {}
             try:
                 for warmup, name in ((True, 'warmup'), (False, 'measured')):
+                    extra = {} if args.coverage_factor is None else dict(coverage_factor=args.coverage_factor)
                     config = make_config(case, args.calibration, warmup=warmup,
                                          min_seconds=args.min_seconds, min_jobs=args.min_jobs,
-                                         experiment=args.experiment)
+                                         experiment=args.experiment, **extra)
                     meta = dict(common, case=case, repeat=args.repeat, warmup=warmup,
                                 calibration=args.calibration, min_seconds=args.min_seconds,
-                                min_jobs=args.min_jobs)
+                                min_jobs=args.min_jobs, **extra)
                     results[name] = run_stage(out / name, config, meta, args.deadline)
+                    if args.expect_base_slice_ns is not None:
+                        check_stage_slice(out / name, args.expect_base_slice_ns)
             finally:
                 os.sched_setaffinity(0, original_affinity)
                 after = command('sudo', '-n', 'dmesg')
                 (out / 'dmesg-after.txt').write_text(after + '\n')
                 (out / 'taint.txt').write_text(Path('/proc/sys/kernel/tainted').read_text())
-            if before != after or (out / 'taint.txt').read_text().strip() != '0':
-                raise RuntimeError('Kernel logs/taint changed during case; inspect before continuing')
+            if (out / 'taint.txt').read_text().strip() != '0':
+                raise RuntimeError('Kernel taint changed during case; inspect before continuing')
+            ignored = dmesg_changes(before, after)
+            (out / 'dmesg-ignored.txt').write_text(''.join(line + '\n' for line in ignored))
             results['sha256'] = file_hashes(out)
             save(out / 'complete.json', results)
             state.update(status='complete', finished_unix=time.time())

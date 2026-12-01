@@ -40,13 +40,42 @@ def cases():
             for workers in WORKERS for period in PERIODS_MS if period > workers + 1]
 
 
+# Overnight Experiment 3: burst-size sweep at one period, same admission rule.
+BURST_PERIOD_MS = 50
+BURST_WORK_US = (100, 500, 1000, 2000, 3000, 5000)
+BURST_WORKERS = (0, 4)
+
+
+def admissible(work_us, period_us, workers):
+    """Nominal fair-share rule; for 1000 us work it is period_ms > workers + 1."""
+    return period_us > (workers + 1) * work_us
+
+
+def burst_cases():
+    result = [dict(id=f'work-{work}_period-{BURST_PERIOD_MS * 1000}_workers-{workers}',
+                   work_us=work, period_us=BURST_PERIOD_MS * 1000, workers=workers,
+                   families=['experiment1'])
+              for workers in BURST_WORKERS for work in BURST_WORK_US]
+    check(all(admissible(c['work_us'], c['period_us'], c['workers']) for c in result),
+          'Burst case violates the admission rule')
+    return result
+
+
+def all_cases():
+    """Experiment 1 matrix plus the burst cases (same protocol, other work sizes)."""
+    known = {case['id']: case for case in cases()}
+    for case in burst_cases():
+        known.setdefault(case['id'], case)
+    return list(known.values())
+
+
 def workloads():
     return [dict(id=f'work-{WORK_US}_period-{period * 1000}', work_us=WORK_US,
                  period_us=period * 1000, families=['experiment1']) for period in PERIODS_MS]
 
 
 def validate_case(case):
-    canonical = {row['id']: row for row in cases()}.get(case.get('id'))
+    canonical = {row['id']: row for row in all_cases()}.get(case.get('id'))
     check(canonical is not None and all(case.get(key) == canonical[key]
           for key in ('work_us', 'period_us', 'workers')), 'Case is outside the admitted Experiment 1 matrix')
     return canonical
