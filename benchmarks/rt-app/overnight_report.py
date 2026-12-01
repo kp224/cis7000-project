@@ -63,13 +63,14 @@ def draw(ax, points, x, metric, label, color, style='-'):
     ax.plot(xs, [p[f'{metric}_median'] for p in points], style, marker='o', ms=3.5, color=color, label=label, lw=1.6)
     ax.fill_between(xs, [p[f'{metric}_min'] for p in points], [p[f'{metric}_max'] for p in points],
                     color=color, alpha=0.18, lw=0)
+    ax.set_yscale('log')
 
 
 def figures(root, by_exp):
     import matplotlib
     matplotlib.use('Agg')
     import matplotlib.pyplot as plt
-    note = 'line = median of per-run values; band = min–max across repeats'
+    note = 'line: median of per-run values; band: min–max across repeats; log y'
     exp1 = by_exp.get('exp1', [])
     if exp1:
         hogs = sorted({r['workers'] for r in exp1})
@@ -89,7 +90,7 @@ def figures(root, by_exp):
                 ax.set_ylabel('wu_lat (µs)')
                 ax.grid(alpha=0.3)
                 ax.legend(fontsize=8)
-        fig.suptitle(f'Exp 1: wake-up latency vs period, Linux 6.6, 1 ms work ({note})', fontsize=10)
+        fig.suptitle(f'Exp 1: wake-up latency vs period, Linux 6.6, 1 ms work\n{note}', fontsize=10)
         fig.tight_layout()
         fig.savefig(root / 'exp1-wu_lat-vs-period.png', dpi=150)
         plt.close(fig)
@@ -112,7 +113,7 @@ def figures(root, by_exp):
             ax.set_ylabel('p99 wu_lat (µs)')
             ax.grid(alpha=0.3)
             ax.legend(fontsize=8)
-        fig.suptitle(f'Exp 2: shorter global EEVDF base slice ({note})', fontsize=10)
+        fig.suptitle(f'Exp 2: shorter global EEVDF base slice\n{note}', fontsize=10)
         fig.tight_layout()
         fig.savefig(root / 'exp2-p99-vs-period-by-slice.png', dpi=150)
         plt.close(fig)
@@ -130,7 +131,7 @@ def figures(root, by_exp):
             ax.set_ylabel('p99 wu_lat (µs)')
             ax.grid(alpha=0.3)
             ax.legend(fontsize=8)
-        fig.suptitle(f'Exp 3: burst size ({note})', fontsize=10)
+        fig.suptitle(f'Exp 3: burst size\n{note}', fontsize=10)
         fig.tight_layout()
         fig.savefig(root / 'exp3-p99-vs-burst.png', dpi=150)
         plt.close(fig)

@@ -81,3 +81,41 @@ class OvernightPlanTest(unittest.TestCase):
             self.assertEqual(len(rows), 1)
             self.assertEqual((rows[0]['p99_us_median'], rows[0]['p99_us_min'], rows[0]['p99_us_max'], rows[0]['repeats']),
                              ('200.0', '100', '300', '2'))
+
+
+class OvernightRetryTest(unittest.TestCase):
+    def _run(self, outcomes):
+        import tempfile
+        import overnight
+        from experiment1_spec import cases
+        case = [c for c in cases() if c['workers'] == 0][0]
+        job = overnight._job('exp1', 'cfs', 1, case)
+        plan = dict(calibration=34, min_seconds=10, min_jobs=300, coverage_factor=4)
+        progress = dict(jobs={}, failures=[])
+        calls = iter(outcomes)
+
+        def fake_run(plan, output, job, lock_fd, folder):
+            folder.mkdir(parents=True)
+            if next(calls):
+                raise RuntimeError('boom')
+        saved = overnight.run_job, overnight.verify_job, overnight.save
+        overnight.run_job = fake_run
+        overnight.verify_job = lambda plan, folder, job: dict(p99_us=5)
+        overnight.save = lambda path, value: None
+        try:
+            with tempfile.TemporaryDirectory() as tmp:
+                overnight.attempt_job(plan, Path(tmp), progress, job, 0)
+                kept = sorted(p.name for p in (Path(tmp) / job['path']).parent.iterdir())
+        finally:
+            overnight.run_job, overnight.verify_job, overnight.save = saved
+        return progress, progress['jobs'][job['path']], kept
+
+    def test_failure_is_retried_once_then_skipped(self):
+        progress, record, kept = self._run([True, True])
+        self.assertEqual((record['status'], record['attempts'], len(progress['failures'])), ('skipped', 2, 2))
+        self.assertEqual(kept, ['run-1.failed-1', 'run-1.failed-2'])
+
+    def test_retry_can_succeed(self):
+        progress, record, kept = self._run([True, False])
+        self.assertEqual((record['status'], record['attempts'], record['p99_us']), ('done', 2, 5))
+        self.assertEqual(kept, ['run-1', 'run-1.failed-1'])
