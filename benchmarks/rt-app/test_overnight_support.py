@@ -204,6 +204,21 @@ class RoundTwoTest(unittest.TestCase):
         self.assertEqual(overnight.expected_features(base, ['NO_RUN_TO_PARITY', 'NO_PLACE_LAG']),
                          {'NO_RUN_TO_PARITY', 'NO_PLACE_LAG', 'NO_HRTICK', 'WAKEUP_PREEMPTION'})
 
+    def test_round4_plan(self):
+        import overnight
+        blocks = overnight.build_round4_blocks('eevdf')
+        self.assertEqual([b['id'] for b in blocks[:3]], ['rq2f-6.12-eevdf', 'mech-6.6-eevdf', 'mech-6.6-cfs'])
+        self.assertEqual(len(blocks[0]['jobs']), 5 * 3 * 6)
+        self.assertEqual(sorted({j['task_slice_ns'] or 0 for j in blocks[0]['jobs']}), [0, 100000])
+        self.assertEqual(sum(len(b['jobs']) for b in blocks[1:3]), 2 * 3 * 3 * 6)
+        exp1 = [b for b in blocks if b['experiment'] == 'exp1']
+        self.assertEqual([(b['series'], b['variant']) for b in exp1][:4],
+                         [('6.12', 'eevdf'), ('6.12', 'cfs'), ('6.12', 'cfs'), ('6.12', 'eevdf')])
+        self.assertEqual(sum(len(b['jobs']) for b in exp1), 24 * 2 * 4)
+        self.assertTrue(all(j['slice_ns'] is None and j['path'].startswith('exp1/6.12-') for b in exp1 for j in b['jobs']))
+        paths = [j['path'] for b in blocks for j in b['jobs']]
+        self.assertEqual(len(paths), len(set(paths)))
+
     def test_feature_expectation(self):
         import overnight
         base = {'GENTLE_FAIR_SLEEPERS', 'WAKEUP_PREEMPTION', 'NO_HRTICK', 'START_DEBIT'}

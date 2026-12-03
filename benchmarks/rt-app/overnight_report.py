@@ -16,7 +16,7 @@ RUN_FIELDS = ('experiment', 'series', 'variant', 'condition', 'slice_ns', 'task_
               'missed_fraction', 'duration_s', 'attempts', 'path')
 KEY = ('series', 'variant', 'condition', 'slice_ns', 'task_slice_ns', 'workers', 'period_ms', 'work_us')
 METRICS = ('start_lat_p50_us', 'start_lat_p99_us', 'start_lat_max_us', 'p50_us', 'p99_us', 'max_us', 'run_p50_us')
-EXPERIMENTS = ('exp1', 'exp2', 'exp3', 'mech', 'rq2', 'abl')
+EXPERIMENTS = ('exp1', 'exp2', 'exp3', 'mech', 'rq2', 'abl', 'rq2f')
 LABELS = {'start_lat_p50_us': 'p50 start lateness', 'start_lat_p99_us': 'p99 start lateness',
           'p50_us': 'p50 wu_lat (zeros dropped)', 'p99_us': 'p99 wu_lat (zeros dropped)'}
 
@@ -160,7 +160,10 @@ def figures(root, by_exp):
              ('cfs base', 'eevdf default', 'eevdf task-slice-1000us', 'eevdf task-slice-500us',
               'eevdf task-slice-100us')),
             ('abl', 'EEVDF feature ablation (Linux 6.6, 3 ms slice, no HRTICK)',
-             ('eevdf base', 'eevdf NO_RUN_TO_PARITY', 'eevdf NO_PLACE_LAG', 'eevdf NO_RUN_TO_PARITY-NO_PLACE_LAG'))):
+             ('eevdf base', 'eevdf NO_RUN_TO_PARITY', 'eevdf NO_PLACE_LAG', 'eevdf NO_RUN_TO_PARITY-NO_PLACE_LAG')),
+            ('rq2f', 'RQ2 follow-up (Linux 6.12 EEVDF): per-task slice with HRTICK or without RUN_TO_PARITY',
+             ('eevdf default', 'eevdf default-HRTICK', 'eevdf task-slice-100us', 'eevdf task-slice-100us-HRTICK',
+              'eevdf task-slice-100us-NO_RUN_TO_PARITY'))):
         rows = by_exp.get(experiment, [])
         if rows:
             condition_figure(plt, root / f'{experiment}-start-lateness.png', rows, title, order, note)
@@ -171,7 +174,8 @@ SHORT = {'base': 'base', 'default': 'default', 'NO_WAKEUP_PREEMPTION': 'no wakeu
          'slice750us-HRTICK': '0.75 ms\n+ HRTICK', 'task-slice-1000us': 'task slice\n1 ms',
          'task-slice-500us': 'task slice\n0.5 ms', 'task-slice-100us': 'task slice\n0.1 ms',
          'NO_RUN_TO_PARITY': 'no run\nto parity', 'NO_PLACE_LAG': 'no place\nlag',
-         'NO_RUN_TO_PARITY-NO_PLACE_LAG': 'neither'}
+         'NO_RUN_TO_PARITY-NO_PLACE_LAG': 'neither', 'default-HRTICK': 'default\n+ HRTICK',
+         'task-slice-100us-HRTICK': 'task 0.1 ms\n+ HRTICK', 'task-slice-100us-NO_RUN_TO_PARITY': 'task 0.1 ms\nno parity'}
 
 
 def short_label(label):

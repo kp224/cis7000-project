@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Unattended experiment chain (overnight round 1; --plan round2/round3/ablation).
+"""Unattended experiment chain (overnight round 1; --plan round2/round3/ablation/round4).
 
 Round 1: Exp 1 -> Exp 2 -> Exp 3 -> optional Exp 1 bonus.
 Round 2: Exp 1 (4 repeats) -> mechanism tests (scheduler feature toggles,
@@ -60,7 +60,12 @@ ABLATION_EEVDF = {'base': (3000000, (), None),
                   'NO_RUN_TO_PARITY': (3000000, ('NO_RUN_TO_PARITY',), None),
                   'NO_PLACE_LAG': (3000000, ('NO_PLACE_LAG',), None),
                   'NO_RUN_TO_PARITY-NO_PLACE_LAG': (3000000, ('NO_RUN_TO_PARITY', 'NO_PLACE_LAG'), None)}
-MULTI_SERIES = ('round2', 'round3', 'ablation')
+# Round 4: why does RQ2's tail stay in ms? Per-task slice with HRTICK or without RUN_TO_PARITY (6.12).
+RQ2_FOLLOWUP = {'default': (None, (), None), 'default-HRTICK': (None, ('HRTICK',), None),
+                'task-slice-100us': (None, (), 100000),
+                'task-slice-100us-HRTICK': (None, ('HRTICK',), 100000),
+                'task-slice-100us-NO_RUN_TO_PARITY': (None, ('NO_RUN_TO_PARITY',), 100000)}
+MULTI_SERIES = ('round2', 'round3', 'ablation', 'round4')
 DEFAULT_REBOOT_S = 600
 SAFETY_S = 300
 EST = timezone(timedelta(hours=-5), 'EST')
@@ -203,6 +208,27 @@ def build_ablation_blocks(start, *, repeats=6, seed=10000):
     known = {c['id']: c for c in all_cases()}
     return [condition_block('abl-6.6-eevdf', 'abl', '6.6', 'eevdf', ABLATION_EEVDF,
                             [known[i] for i in MECH_CASES], repeats, 'main', seed)]
+
+
+def build_round4_blocks(start, *, followup_repeats=6, mech_repeats=6, exp1_repeats=4, seed=11000):
+    """RQ2 follow-up on 6.12 EEVDF, mechanism tests again on 6.6, then Exp 1 on 6.12 (kernel order alternating)."""
+    from experiment1_spec import all_cases, cases
+    known = {c['id']: c for c in all_cases()}
+    mech = [known[i] for i in MECH_CASES]
+    blocks = [condition_block('rq2f-6.12-eevdf', 'rq2f', '6.12', 'eevdf', RQ2_FOLLOWUP, mech, followup_repeats,
+                              'main', seed + 1),
+              condition_block('mech-6.6-eevdf', 'mech', '6.6', 'eevdf', MECH_EEVDF, mech, mech_repeats, 'main',
+                              seed + 2),
+              condition_block('mech-6.6-cfs', 'mech', '6.6', 'cfs', MECH_CFS, mech, mech_repeats, 'main', seed + 3)]
+    exp1 = [c for c in cases() if c['workers'] in (0, 4, 8)]
+    for repeat in range(1, exp1_repeats + 1):
+        first = 'eevdf' if repeat % 2 else 'cfs'
+        for variant in (first, other(first)):
+            jobs = [_job('exp1', variant, repeat, c, series='6.12', condition='default')
+                    for c in _shuffled(exp1, seed * 7 + repeat * 13)]
+            blocks.append(dict(id=f'exp1-6.12-r{repeat}-{variant}', experiment='exp1', repeat=repeat, series='6.12',
+                               variant=variant, slice_ns=None, group='main', jobs=jobs))
+    return blocks
 
 
 def smoke_ablation_blocks(start):
@@ -388,7 +414,11 @@ def initialize(args, output):
     end = datetime.fromisoformat(args.end)
     require(end.tzinfo is not None and end.timestamp() > time.time() + 600, 'End must be a future time with offset')
     start = os.uname().release.rsplit('-', 1)[1]
-    if args.plan == 'ablation':
+    if args.plan == 'round4':
+        require(not args.smoke, 'Round 4 reuses code paths already smoke-tested in rounds 2-3 and the ablation')
+        blocks = build_round4_blocks(start, followup_repeats=args.rq2_repeats, mech_repeats=args.mech_repeats,
+                                     exp1_repeats=args.exp1_repeats, seed=args.seed)
+    elif args.plan == 'ablation':
         blocks = smoke_ablation_blocks(start) if args.smoke else build_ablation_blocks(
             start, repeats=args.ablation_repeats, seed=args.seed)
     elif args.plan == 'round3':
@@ -804,6 +834,7 @@ def main(argv=None):
     init.add_argument('--smoke', action='store_true', help='Tiny plan covering every code path and one reboot')
     init.add_argument('--rq2-repeats', type=int, default=8)
     init.add_argument('--ablation-repeats', type=int, default=6)
+    init.add_argument('--mech-repeats', type=int, default=6)
     init.add_argument('--plan', choices=('round1',) + MULTI_SERIES, default='round1')
     for name in ('run', 'install-service', 'status'):
         commands.add_parser(name).add_argument('dataset', type=dataset_name)
