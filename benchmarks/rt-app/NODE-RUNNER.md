@@ -274,6 +274,16 @@ starts only if both blocks fit. Frequency pinning, feature checks, dmesg rules
 and start lateness are the same as round 2. `--smoke` runs one Exp 2 job per
 slice on the booted 6.6 EEVDF kernel, without a reboot.
 
+### EEVDF feature ablation (`--plan ablation`)
+
+`overnight.py init NAME --plan ablation --ablation-repeats 6` runs, on 6.6 EEVDF
+with the default 3 ms slice and no `HRTICK`, four conditions interleaved per case
+and repeat in one boot: `base`, `NO_RUN_TO_PARITY`, `NO_PLACE_LAG`, and both off
+(`NO_RUN_TO_PARITY-NO_PLACE_LAG`). Cases are the mechanism cases (1 ms/10 ms with
+4 and 8 hogs, 5 ms/50 ms with 4 hogs). Feature handling, frequency pinning and
+verification are the same as round 2; the recorded feature set of every stage
+must match the condition. `--smoke` runs one job per condition without a reboot.
+
 ### EEVDF state trace (`eevdf_state_trace.py`)
 
 For understanding the mechanism, not for latency numbers. On the 6.6 EEVDF
