@@ -180,6 +180,30 @@ class RoundTwoTest(unittest.TestCase):
         self.assertEqual(len(paths), len(set(paths)))
         self.assertEqual(len(overnight.smoke_round3_blocks('eevdf')[0]['jobs']), 3)
 
+    def test_ablation_plan(self):
+        import overnight
+        blocks = overnight.build_ablation_blocks('eevdf')
+        self.assertEqual(len(blocks), 1)
+        self.assertEqual((blocks[0]['series'], blocks[0]['variant']), ('6.6', 'eevdf'))
+        jobs = blocks[0]['jobs']
+        self.assertEqual(len(jobs), 3 * 4 * 6)
+        self.assertTrue(all(j['slice_ns'] == 3000000 and j['task_slice_ns'] is None for j in jobs))
+        self.assertEqual(sorted({tuple(j['features']) for j in jobs}),
+                         [(), ('NO_PLACE_LAG',), ('NO_RUN_TO_PARITY',), ('NO_RUN_TO_PARITY', 'NO_PLACE_LAG')])
+        # every case and repeat has all four conditions next to each other
+        for start in range(0, len(jobs), 4):
+            group = jobs[start:start + 4]
+            self.assertEqual(len({(j['case']['id'], j['repeat']) for j in group}), 1)
+            self.assertEqual(len({j['condition'] for j in group}), 4)
+        self.assertEqual(len({j['path'] for j in jobs}), len(jobs))
+        self.assertEqual(len(overnight.smoke_ablation_blocks('eevdf')[0]['jobs']), 4)
+
+    def test_ablation_feature_expectation(self):
+        import overnight
+        base = {'RUN_TO_PARITY', 'PLACE_LAG', 'NO_HRTICK', 'WAKEUP_PREEMPTION'}
+        self.assertEqual(overnight.expected_features(base, ['NO_RUN_TO_PARITY', 'NO_PLACE_LAG']),
+                         {'NO_RUN_TO_PARITY', 'NO_PLACE_LAG', 'NO_HRTICK', 'WAKEUP_PREEMPTION'})
+
     def test_feature_expectation(self):
         import overnight
         base = {'GENTLE_FAIR_SLEEPERS', 'WAKEUP_PREEMPTION', 'NO_HRTICK', 'START_DEBIT'}

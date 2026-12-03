@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Unattended experiment chain (overnight round 1; rounds 2 and 3 with --plan round2/round3).
+"""Unattended experiment chain (overnight round 1; --plan round2/round3/ablation).
 
 Round 1: Exp 1 -> Exp 2 -> Exp 3 -> optional Exp 1 bonus.
 Round 2: Exp 1 (4 repeats) -> mechanism tests (scheduler feature toggles,
@@ -39,7 +39,7 @@ EXP2_SLICES = (750000, 1500000)
 EXP2_WORKERS = (4, 8)
 EXP2_PERIODS_MS = (10, 16, 25, 50)
 FEATURES_PATH = Path('/sys/kernel/debug/sched/features')
-TOGGLED_FEATURES = ('WAKEUP_PREEMPTION', 'GENTLE_FAIR_SLEEPERS', 'HRTICK')
+TOGGLED_FEATURES = ('WAKEUP_PREEMPTION', 'GENTLE_FAIR_SLEEPERS', 'HRTICK', 'RUN_TO_PARITY', 'PLACE_LAG')
 CPUFREQ = Path('/sys/devices/system/cpu/cpu2/cpufreq')
 NO_TURBO = Path('/sys/devices/system/cpu/intel_pstate/no_turbo')
 MECH_CASES = ('work-1000_period-10000_workers-4', 'work-1000_period-10000_workers-8',
@@ -55,7 +55,12 @@ RQ2_CFS = {'base': (None, (), None)}
 # Round 3: Exp 2 rerun (global slice, no HRTICK) with the default slice in the same boot.
 EXP2_EEVDF = {'slice-3000us': (3000000, (), None), 'slice-1500us': (1500000, (), None),
               'slice-750us': (750000, (), None)}
-MULTI_SERIES = ('round2', 'round3')
+# EEVDF 6.6 feature ablation: default 3 ms slice, no HRTICK; one feature off at a time, then both.
+ABLATION_EEVDF = {'base': (3000000, (), None),
+                  'NO_RUN_TO_PARITY': (3000000, ('NO_RUN_TO_PARITY',), None),
+                  'NO_PLACE_LAG': (3000000, ('NO_PLACE_LAG',), None),
+                  'NO_RUN_TO_PARITY-NO_PLACE_LAG': (3000000, ('NO_RUN_TO_PARITY', 'NO_PLACE_LAG'), None)}
+MULTI_SERIES = ('round2', 'round3', 'ablation')
 DEFAULT_REBOOT_S = 600
 SAFETY_S = 300
 EST = timezone(timedelta(hours=-5), 'EST')
@@ -190,6 +195,22 @@ def build_round3_blocks(start, *, exp2_repeats=4, rq2_repeats=8, seed=9000):
     if start == 'cfs':
         rq2_blocks.reverse()
     return [exp2_block] + rq2_blocks
+
+
+def build_ablation_blocks(start, *, repeats=6, seed=10000):
+    """All ablation conditions in one 6.6 EEVDF boot, interleaved per case and repeat."""
+    from experiment1_spec import all_cases
+    known = {c['id']: c for c in all_cases()}
+    return [condition_block('abl-6.6-eevdf', 'abl', '6.6', 'eevdf', ABLATION_EEVDF,
+                            [known[i] for i in MECH_CASES], repeats, 'main', seed)]
+
+
+def smoke_ablation_blocks(start):
+    """One job per ablation condition on the booted 6.6 EEVDF kernel; no reboot."""
+    from experiment1_spec import all_cases
+    require(start == 'eevdf', 'Ablation smoke runs on the booted 6.6 EEVDF kernel')
+    case = {c['id']: c for c in all_cases()}['work-1000_period-10000_workers-4']
+    return [condition_block('smoke-abl-6.6-eevdf', 'abl', '6.6', 'eevdf', ABLATION_EEVDF, [case], 1, 'main', 1)]
 
 
 def smoke_round3_blocks(start):
@@ -367,7 +388,10 @@ def initialize(args, output):
     end = datetime.fromisoformat(args.end)
     require(end.tzinfo is not None and end.timestamp() > time.time() + 600, 'End must be a future time with offset')
     start = os.uname().release.rsplit('-', 1)[1]
-    if args.plan == 'round3':
+    if args.plan == 'ablation':
+        blocks = smoke_ablation_blocks(start) if args.smoke else build_ablation_blocks(
+            start, repeats=args.ablation_repeats, seed=args.seed)
+    elif args.plan == 'round3':
         blocks = smoke_round3_blocks(start) if args.smoke else build_round3_blocks(
             start, exp2_repeats=args.exp2_repeats, rq2_repeats=args.rq2_repeats, seed=args.seed)
     elif round2:
@@ -779,6 +803,7 @@ def main(argv=None):
     init.add_argument('--exp3-repeats', type=int, default=2)
     init.add_argument('--smoke', action='store_true', help='Tiny plan covering every code path and one reboot')
     init.add_argument('--rq2-repeats', type=int, default=8)
+    init.add_argument('--ablation-repeats', type=int, default=6)
     init.add_argument('--plan', choices=('round1',) + MULTI_SERIES, default='round1')
     for name in ('run', 'install-service', 'status'):
         commands.add_parser(name).add_argument('dataset', type=dataset_name)
