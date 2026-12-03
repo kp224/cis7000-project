@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Unattended experiment chain (overnight round 1, and round 2 with --plan round2).
+"""Unattended experiment chain (overnight round 1; rounds 2 and 3 with --plan round2/round3).
 
 Round 1: Exp 1 -> Exp 2 -> Exp 3 -> optional Exp 1 bonus.
 Round 2: Exp 1 (4 repeats) -> mechanism tests (scheduler feature toggles,
@@ -52,6 +52,10 @@ MECH_CFS = {'base': (None, (), None), 'NO_WAKEUP_PREEMPTION': (None, ('NO_WAKEUP
 RQ2_EEVDF = {'default': (None, (), None), 'task-slice-100us': (None, (), 100000),
              'task-slice-500us': (None, (), 500000), 'task-slice-1000us': (None, (), 1000000)}
 RQ2_CFS = {'base': (None, (), None)}
+# Round 3: Exp 2 rerun (global slice, no HRTICK) with the default slice in the same boot.
+EXP2_EEVDF = {'slice-3000us': (3000000, (), None), 'slice-1500us': (1500000, (), None),
+              'slice-750us': (750000, (), None)}
+MULTI_SERIES = ('round2', 'round3')
 DEFAULT_REBOOT_S = 600
 SAFETY_S = 300
 EST = timezone(timedelta(hours=-5), 'EST')
@@ -170,6 +174,30 @@ def build_round2_blocks(start, *, exp1_repeats=4, mech_repeats=2, rq2_repeats=2,
                                variant=variant, slice_ns=DEFAULT_SLICE if variant == 'eevdf' else None,
                                group=f'exp3-r{repeat}', jobs=[_job('exp3', variant, repeat, c) for c in ordered]))
     return blocks
+
+
+def build_round3_blocks(start, *, exp2_repeats=4, rq2_repeats=8, seed=9000):
+    """Exp 2 rerun on 6.6 EEVDF, then a longer RQ2 on 6.12 (pair admitted only together)."""
+    from experiment1_spec import all_cases, cases
+    known = {c['id']: c for c in all_cases()}
+    rq2 = [known[i] for i in MECH_CASES]
+    exp2 = [c for c in cases() if c['workers'] in EXP2_WORKERS and c['period_us'] // 1000 in EXP2_PERIODS_MS]
+    exp2_block = condition_block('exp2-6.6-eevdf', 'exp2', '6.6', 'eevdf', EXP2_EEVDF, exp2, exp2_repeats,
+                                 'main', seed + 1)
+    rq2_blocks = [condition_block('rq2-6.12-eevdf', 'rq2', '6.12', 'eevdf', RQ2_EEVDF, rq2, rq2_repeats, 'rq2',
+                                  seed + 2),
+                  condition_block('rq2-6.12-cfs', 'rq2', '6.12', 'cfs', RQ2_CFS, rq2, rq2_repeats, 'rq2', seed + 3)]
+    if start == 'cfs':
+        rq2_blocks.reverse()
+    return [exp2_block] + rq2_blocks
+
+
+def smoke_round3_blocks(start):
+    """One Exp 2 job per slice on 6.6 EEVDF; no reboot."""
+    from experiment1_spec import all_cases
+    require(start == 'eevdf', 'Round-3 smoke runs on the booted 6.6 EEVDF kernel')
+    case = {c['id']: c for c in all_cases()}['work-1000_period-10000_workers-4']
+    return [condition_block('smoke-6.6-eevdf', 'exp2', '6.6', 'eevdf', EXP2_EEVDF, [case], 1, 'main', 1)]
 
 
 def smoke_round2_blocks(start):
@@ -329,7 +357,7 @@ def initialize(args, output):
     import node_sweep
     from protocol import identity
     require(not output.exists(), 'Dataset already exists')
-    round2 = args.plan == 'round2'
+    round2 = args.plan in MULTI_SERIES
     series_allowed = ('6.6', '6.12') if round2 else ('6.6',)
     require(os.uname().release in [kernel_release(s, v) for s in series_allowed for v in ('cfs', 'eevdf')],
             'Boot a 6.6 test kernel first (round 2: any test kernel)')
@@ -339,7 +367,10 @@ def initialize(args, output):
     end = datetime.fromisoformat(args.end)
     require(end.tzinfo is not None and end.timestamp() > time.time() + 600, 'End must be a future time with offset')
     start = os.uname().release.rsplit('-', 1)[1]
-    if round2:
+    if args.plan == 'round3':
+        blocks = smoke_round3_blocks(start) if args.smoke else build_round3_blocks(
+            start, exp2_repeats=args.exp2_repeats, rq2_repeats=args.rq2_repeats, seed=args.seed)
+    elif round2:
         blocks = smoke_round2_blocks(start) if args.smoke else build_round2_blocks(
             start, exp1_repeats=args.exp1_repeats, exp3_repeats=args.exp3_repeats, seed=args.seed)
     elif args.smoke:
@@ -540,9 +571,9 @@ def write_status(plan, progress, output):
     estimate = time.time()
     for block in plan['blocks']:
         if progress['blocks'][block['id']]['status'] in ('pending', 'running') and (
-                block['group'] == 'main' or plan.get('round') == 'round2'):
+                block['group'] == 'main' or plan.get('round') in MULTI_SERIES):
             estimate += block_remaining(plan, progress, block)
-    lines += ['', f"Rough estimated finish ({'all blocks, excluding reboots' if plan.get('round') == 'round2' else 'main blocks'}): {now_text(estimate)}", '']
+    lines += ['', f"Rough estimated finish ({'all blocks, excluding reboots' if plan.get('round') in MULTI_SERIES else 'main blocks'}): {now_text(estimate)}", '']
     if progress.get('reboot_durations_s'):
         lines.append(f"Reboots: {len(progress['reboot_durations_s'])}, durations (s): "
                      + ', '.join(str(round(x)) for x in progress['reboot_durations_s']))
@@ -591,7 +622,7 @@ def run(output, lock_fd):
         if pending:
             progress['reboot_durations_s'].append(time.time() - pending['requested_unix'])
             event(output, progress, f"Booted {os.uname().release} after planned reboot")
-        round2 = plan.get('round') == 'round2'
+        round2 = plan.get('round') in MULTI_SERIES
         allowed = [kernel_release(s, v) for s in (('6.6', '6.12') if round2 else ('6.6',)) for v in ('cfs', 'eevdf')]
         require(os.uname().release in allowed, f'Not on a planned test kernel: {os.uname().release}')
         require(git_head() == plan['commit'] and code_hash(HERE) == plan['harness_sha256'],
@@ -747,7 +778,8 @@ def main(argv=None):
     init.add_argument('--exp2-repeats', type=int, default=2)
     init.add_argument('--exp3-repeats', type=int, default=2)
     init.add_argument('--smoke', action='store_true', help='Tiny plan covering every code path and one reboot')
-    init.add_argument('--plan', choices=('round1', 'round2'), default='round1')
+    init.add_argument('--rq2-repeats', type=int, default=8)
+    init.add_argument('--plan', choices=('round1',) + MULTI_SERIES, default='round1')
     for name in ('run', 'install-service', 'status'):
         commands.add_parser(name).add_argument('dataset', type=dataset_name)
     args = parser.parse_args(argv)

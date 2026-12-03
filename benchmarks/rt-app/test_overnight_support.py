@@ -164,6 +164,22 @@ class RoundTwoTest(unittest.TestCase):
         paths = [j['path'] for b in blocks for j in b['jobs']]
         self.assertEqual(len(paths), len(set(paths)))
 
+    def test_round3_plan(self):
+        import overnight
+        blocks = overnight.build_round3_blocks('eevdf')
+        self.assertEqual([(b['series'], b['variant']) for b in blocks], [('6.6', 'eevdf'), ('6.12', 'eevdf'), ('6.12', 'cfs')])
+        exp2 = blocks[0]['jobs']
+        self.assertEqual(len(exp2), 8 * 3 * 4)
+        self.assertEqual(sorted({j['slice_ns'] for j in exp2}), [750000, 1500000, 3000000])
+        self.assertTrue(all(j['features'] == [] and j['task_slice_ns'] is None for j in exp2))
+        self.assertEqual(len(blocks[1]['jobs']), 3 * 4 * 8)
+        self.assertEqual(len(blocks[2]['jobs']), 3 * 8)
+        self.assertEqual({b['group'] for b in blocks[1:]}, {'rq2'})
+        self.assertEqual([b['variant'] for b in overnight.build_round3_blocks('cfs')], ['eevdf', 'cfs', 'eevdf'])
+        paths = [j['path'] for b in blocks for j in b['jobs']]
+        self.assertEqual(len(paths), len(set(paths)))
+        self.assertEqual(len(overnight.smoke_round3_blocks('eevdf')[0]['jobs']), 3)
+
     def test_feature_expectation(self):
         import overnight
         base = {'GENTLE_FAIR_SLEEPERS', 'WAKEUP_PREEMPTION', 'NO_HRTICK', 'START_DEBIT'}

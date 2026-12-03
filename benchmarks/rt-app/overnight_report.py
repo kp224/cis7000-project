@@ -108,22 +108,28 @@ def figures(root, by_exp):
     if exp2:
         hogs = sorted({r['workers'] for r in exp2})
         periods = sorted({r['period_ms'] for r in exp2})
-        fig, axes = plt.subplots(1, len(hogs), figsize=(5 * len(hogs), 4.2), squeeze=False)
-        shades = {750000: '#fdae6b', 1500000: '#e6550d'}
-        for col, workers in enumerate(hogs):
-            ax = axes[0][col]
-            for slice_ns in sorted({r['slice_ns'] for r in exp2}):
-                draw(ax, series(exp2, 'period_ms', slice_ns=slice_ns, workers=workers), 'period_ms', 'p99_us',
-                     f'EEVDF slice {slice_ns / 1e6:g} ms', shades.get(slice_ns, '#a63603'))
-            for variant, style in (('eevdf', '--'), ('cfs', ':')):
-                ref = [p for p in series(exp1, 'period_ms', variant=variant, workers=workers) if p['period_ms'] in periods]
-                draw(ax, ref, 'period_ms', 'p99_us', f'{variant.upper()} default (Exp 1)', COLORS[variant], style)
-            ax.set_title(f'{workers} hogs — p99 wu_lat')
-            ax.set_xlabel('period (ms)')
-            ax.set_ylabel('p99 wu_lat (µs)')
-            ax.grid(alpha=0.3)
-            ax.legend(fontsize=8)
-        fig.suptitle(f'Exp 2: shorter global EEVDF base slice\n{note}', fontsize=10)
+        has_start = any(r.get('start_lat_p99_us_median') is not None for r in exp2)
+        rows = ('start_lat_p50_us', 'start_lat_p99_us') if has_start else ('p99_us',)
+        fig, axes = plt.subplots(len(rows), len(hogs), figsize=(5 * len(hogs), 4.2 * len(rows)), squeeze=False)
+        shades = {750000: '#fdae6b', 1500000: '#e6550d', 3000000: '#a63603'}
+        for row, metric in enumerate(rows):
+            for col, workers in enumerate(hogs):
+                ax = axes[row][col]
+                for slice_ns in sorted({r['slice_ns'] for r in exp2}):
+                    pts = series(exp2, 'period_ms', slice_ns=slice_ns, workers=workers)
+                    reps = '/'.join(sorted({str(p['repeats']) for p in pts}))
+                    draw(ax, pts, 'period_ms', metric, f'EEVDF slice {slice_ns / 1e6:g} ms (n={reps})',
+                         shades.get(slice_ns, '#7f2704'))
+                for variant, style in (('eevdf', '--'), ('cfs', ':')):
+                    ref = [p for p in series(exp1, 'period_ms', variant=variant, workers=workers)
+                           if p['period_ms'] in periods]
+                    draw(ax, ref, 'period_ms', metric, f'{variant.upper()} default (Exp 1)', COLORS[variant], style)
+                ax.set_title(f'{workers} hogs — {LABELS.get(metric, metric)}', fontsize=9)
+                ax.set_xlabel('period (ms)')
+                ax.set_ylabel('µs')
+                ax.grid(alpha=0.3)
+                ax.legend(fontsize=8)
+        fig.suptitle(f'Exp 2: global EEVDF base slice (no HRTICK), Linux 6.6, 1 ms work\n{note}', fontsize=10)
         fig.tight_layout()
         fig.savefig(root / 'exp2-p99-vs-period-by-slice.png', dpi=150)
         plt.close(fig)
