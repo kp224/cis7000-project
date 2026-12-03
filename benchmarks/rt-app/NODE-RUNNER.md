@@ -261,3 +261,15 @@ RQ2 pair and each Exp 3 repeat pair start only if both blocks fit.
 - **Calibration caveat:** at a fixed 2.0 GHz, rt-app's `ldexp` loop takes
   81–85 ns per loop when the periodic thread runs alone, but 34 ns when it
   shares CPU 2 with rt-app hog threads. Check `run_p50_us`.
+
+
+### Round 3 (`--plan round3`)
+
+`overnight.py init NAME --plan round3 --exp2-repeats 4 --rq2-repeats 8` builds:
+the Exp 2 rerun on 6.6 EEVDF (`exp2/6.6-eevdf/slice-{3000,1500,750}us/`: global
+base slice, no `HRTICK`, 4 and 8 hogs, periods 10/16/25/50 ms, the default 3 ms
+slice as a same-boot baseline), then the RQ2 cases again on 6.12 (EEVDF default
+and per-task slices 100/500/1000 µs; CFS `base`) with more repeats. The RQ2 pair
+starts only if both blocks fit. Frequency pinning, feature checks, dmesg rules
+and start lateness are the same as round 2. `--smoke` runs one Exp 2 job per
+slice on the booted 6.6 EEVDF kernel, without a reboot.
