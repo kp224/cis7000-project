@@ -273,3 +273,16 @@ and per-task slices 100/500/1000 µs; CFS `base`) with more repeats. The RQ2 pai
 starts only if both blocks fit. Frequency pinning, feature checks, dmesg rules
 and start lateness are the same as round 2. `--smoke` runs one Exp 2 job per
 slice on the booted 6.6 EEVDF kernel, without a reboot.
+
+### EEVDF state trace (`eevdf_state_trace.py`)
+
+For understanding the mechanism, not for latency numbers. On the 6.6 EEVDF
+kernel with default settings, `eevdf_state_trace.py run NAME` runs short
+rt-app cases (default: 1 ms work every 10 ms, 4 and 8 hogs, 4 s each). A root
+helper reads CPU 2's section of `/sys/kernel/debug/sched/debug` in a loop
+(V = `avg_vruntime`, each task's vruntime, eligibility and deadline) and records
+ftrace `sched_switch`/`sched_wakeup` on CPU 2. `eevdf_state_trace.py analyze DIR`
+writes `snapshots.csv` (lag and deadline − V per task), `events.csv` and
+`wakeups.csv` (one row per job: when it woke, what the kernel showed while it
+waited, and which hogs ran first). It takes the same locks as the chain, so it
+cannot overlap a running dataset; it restores CPU 2's governor at the end.
