@@ -158,6 +158,17 @@ def figures(root, by_exp):
             condition_figure(plt, root / f'{experiment}-start-lateness.png', rows, title, order, note)
 
 
+SHORT = {'base': 'base', 'default': 'default', 'NO_WAKEUP_PREEMPTION': 'no wakeup\npreemption',
+         'NO_GENTLE_FAIR_SLEEPERS': 'no gentle\nsleepers', 'slice3ms-HRTICK': '3 ms\n+ HRTICK',
+         'slice750us-HRTICK': '0.75 ms\n+ HRTICK', 'task-slice-1000us': 'task slice\n1 ms',
+         'task-slice-500us': 'task slice\n0.5 ms', 'task-slice-100us': 'task slice\n0.1 ms'}
+
+
+def short_label(label):
+    variant, condition = label.split(' ', 1)
+    return f"{variant.upper()}\n{SHORT.get(condition, condition)}"
+
+
 def condition_figure(plt, path, rows, title, order, note):
     """One panel per case and metric; one bar per kernel+condition (median, whisker min–max)."""
     cases = sorted({(r['workers'], r['period_ms'], r['work_us']) for r in rows}, key=lambda c: (c[1], c[0]))
@@ -181,7 +192,7 @@ def condition_figure(plt, path, rows, title, order, note):
             ax.set_yscale('log')
             ax.set_ylim(1, 2e5)
             ax.set_xticks(range(len(labels)))
-            ax.set_xticklabels([label.replace(' ', '\n', 1) for label in labels], fontsize=7)
+            ax.set_xticklabels([short_label(label) for label in labels], fontsize=7)
             ax.set_title(f'{workers} hogs, {period} ms period, {work / 1000:g} ms burst — {LABELS[metric]}', fontsize=8)
             ax.set_ylabel('µs (log)')
             ax.grid(axis='y', alpha=0.3)
