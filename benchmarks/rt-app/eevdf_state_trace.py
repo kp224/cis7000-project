@@ -1,18 +1,22 @@
 #!/usr/bin/env python3
-"""Record EEVDF's own numbers on CPU 2 (Linux 6.6) while one rt-app case runs.
+"""Record EEVDF's own numbers on CPU 2 (Linux 6.6 or 6.12) while one rt-app case runs.
 
 This is for understanding the mechanism, not a latency measurement: reading
 /sys/kernel/debug/sched/debug briefly takes CPU 2's runqueue lock.
 
-  run NAME [--case ID ...]   on the node, as the CloudLab user (6.6 EEVDF kernel)
+  run NAME [--condition L ...] [--case ID ...] [--runs N]
+                             on the node, as the CloudLab user (6.6 or 6.12 EEVDF kernel);
+                             output NAME/<condition>/<case>/run-<k>
   sample FOLDER              root helper started by `run` through sudo
   analyze DIR                anywhere: writes snapshots.csv, events.csv, wakeups.csv
 
-What is recorded per case folder:
+What is recorded per run folder:
   snapshots.txt     CPU 2's section of sched/debug, read in a loop; each copy starts
                     with "@@ <monotonic ns before read> <monotonic ns after read>"
   sched-events.txt  ftrace sched_switch/sched_wakeup on CPU 2 (clock: mono)
   rt-app-*.log      rt-app's own per-job log (start/end in monotonic µs)
+  run.json          per-task slice evidence (6.12 task-slice conditions); jobs released
+                    before the slice was applied are left out of the analysis
 
 Caveat: the kernel only updates the running task's vruntime (and so V) at a tick
 or a scheduling event, so the printed numbers are the kernel's last-updated view.
@@ -38,6 +42,15 @@ DEBUG = Path('/sys/kernel/debug/sched/debug')
 TRACEFS = Path('/sys/kernel/tracing')
 CPU = 2
 DEFAULT_CASES = ('work-1000_period-10000_workers-4', 'work-1000_period-10000_workers-8')
+# condition label -> (6.6 base_slice_ns or None for the default, feature toggles, per-task slice ns)
+CONDITIONS = {
+    '6.6': {'base': (None, (), None), 'slice-750us-HRTICK': (750000, ('HRTICK',), None),
+            'NO_PLACE_LAG': (None, ('NO_PLACE_LAG',), None)},
+    '6.12': {'default': (None, (), None), 'task-slice-100us': (None, (), 100000),
+             'task-slice-100us-NO_DELAY_DEQUEUE': (None, ('NO_DELAY_DEQUEUE',), 100000)}}
+DEFAULT_FEATURES = {'6.6': ('RUN_TO_PARITY', 'PLACE_LAG', 'WAKEUP_PREEMPTION', 'NO_HRTICK'),
+                    '6.12': ('RUN_TO_PARITY', 'PLACE_LAG', 'WAKEUP_PREEMPTION', 'NO_HRTICK', 'DELAY_DEQUEUE',
+                             'PREEMPT_SHORT')}
 RT_APP_FIELDS = 'idx perf run period start end rel_st slack c_duration c_period wu_lat'.split()
 
 
@@ -48,10 +61,15 @@ def run(args):
     import overnight
     from experiment1_spec import all_cases
     from kernel_series import kernel_release
+    from process_utils import threads
     from run_sweep_case import benchmark_lock, context
     from sweep import make_config, timeout_seconds
+    from task_slice import apply_after_start
     node_sweep.check_platform()
-    require(os.uname().release == kernel_release('6.6', 'eevdf'), 'Boot the 6.6 EEVDF test kernel first')
+    series = next((s for s in CONDITIONS if os.uname().release == kernel_release(s, 'eevdf')), None)
+    require(series is not None, 'Boot the 6.6 or 6.12 EEVDF test kernel first')
+    conditions = args.condition or [next(iter(CONDITIONS[series]))]
+    require(all(c in CONDITIONS[series] for c in conditions), f'Conditions for {series}: {sorted(CONDITIONS[series])}')
     known = {c['id']: c for c in all_cases()}
     require(all(c in known for c in args.case), 'Unknown case')
     output = node_sweep.output_path(args.name)
@@ -61,46 +79,78 @@ def run(args):
         ctx = context()
         os.sched_setaffinity(0, {0})
         slice_ns = overnight.read_slice()
-        features = sorted(overnight.features())
-        require(slice_ns == overnight.DEFAULT_SLICE, f'base_slice_ns is {slice_ns}, expected the default')
-        for name in ('RUN_TO_PARITY', 'PLACE_LAG', 'WAKEUP_PREEMPTION', 'NO_HRTICK'):
-            require(name in features, f'Expected default feature {name}')
+        baseline = overnight.features()
+        if series == '6.6':
+            require(slice_ns == overnight.DEFAULT_SLICE, f'base_slice_ns is {slice_ns}, expected the default')
+        for name in DEFAULT_FEATURES[series]:
+            require(name in baseline, f'Expected default feature {name}')
         frequency = overnight.pin_frequency()
         output.mkdir(parents=True)
-        meta = dict(kernel=os.uname().release, commit=overnight.git_head(), base_slice_ns=slice_ns,
-                    features=features, frequency=frequency, calibration=args.calibration,
-                    seconds=args.seconds, interval_s=args.interval, cases=args.case, context=ctx,
-                    started_unix=time.time())
+        meta = dict(kernel=os.uname().release, series=series, commit=overnight.git_head(), base_slice_ns=slice_ns,
+                    features=sorted(baseline), frequency=frequency, calibration=args.calibration,
+                    seconds=args.seconds, interval_s=args.interval, cases=args.case, conditions=conditions,
+                    runs=args.runs, context=ctx, started_unix=time.time())
         save(output / 'meta.json', meta)
         try:
-            for case_id in args.case:
-                folder = output / case_id
-                folder.mkdir()
-                config = make_config(known[case_id], args.calibration, min_seconds=args.seconds, min_jobs=1,
-                                     experiment='experiment1', coverage_factor=4)
-                save(folder / 'workload.json', config)
-                sampler = subprocess.Popen(
-                    ['sudo', '-n', 'taskset', '-c', '0', '/usr/bin/python3', '-I', '-B', str(Path(__file__)),
-                     'sample', str(folder), '--uid', str(os.getuid()), '--gid', str(os.getgid()),
-                     '--interval', str(args.interval), '--max-seconds', str(args.seconds + 120)],
-                    stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
-                require(sampler.stdout.readline().strip() == 'ready', 'Sampler did not start')
-                with (folder / 'console.log').open('w') as log:
-                    rt_app = subprocess.Popen(['taskset', '-c', f'0,{CPU}', str(ROOT / 'work/build-rt-app/src/rt-app'),
-                                               'workload.json'], cwd=folder, stdout=log, stderr=subprocess.STDOUT,
-                                              start_new_session=True)
-                    code = rt_app.wait(timeout=timeout_seconds(config) + 60)
-                sampler.communicate('stop\n', timeout=300)
-                require(code == 0, f'rt-app failed for {case_id}')
-                require(sampler.returncode == 0, f'Sampler failed for {case_id}')
-                print(f'{case_id}: done', flush=True)
+            for label in conditions:
+                global_slice, toggles, task_slice_ns = CONDITIONS[series][label]
+                if global_slice is not None:
+                    overnight.set_slice(global_slice)
+                applied = overnight.apply_features(baseline, list(toggles))
+                for run_index in range(1, args.runs + 1):
+                    for case_id in args.case:
+                        folder = output / label / case_id / f'run-{run_index}'
+                        folder.mkdir(parents=True)
+                        info = dict(condition=label, case=case_id, run=run_index, features=applied,
+                                    base_slice_ns=overnight.read_slice(), task_slice_ns=task_slice_ns)
+                        one_run(args, known[case_id], folder, info, make_config, timeout_seconds, threads,
+                                apply_after_start)
+                        print(f'{label}/{case_id}/run-{run_index}: done', flush=True)
+                overnight.apply_features(baseline, [])
+                if series == '6.6':
+                    overnight.set_slice(overnight.DEFAULT_SLICE)
         finally:
-            for path, value in ((overnight.CPUFREQ / 'scaling_governor', 'schedutil'), (overnight.NO_TURBO, '0')):
-                subprocess.run(['sudo', '-n', 'tee', str(path)], input=value + '\n', text=True,
-                               stdout=subprocess.DEVNULL, check=False, timeout=10)
-            meta['finished_unix'] = time.time()
-            save(output / 'meta.json', meta)
+            try:
+                overnight.apply_features(baseline, [])
+                if series == '6.6':
+                    overnight.set_slice(overnight.DEFAULT_SLICE)
+            finally:
+                for path, value in ((overnight.CPUFREQ / 'scaling_governor', 'schedutil'), (overnight.NO_TURBO, '0')):
+                    subprocess.run(['sudo', '-n', 'tee', str(path)], input=value + '\n', text=True,
+                                   stdout=subprocess.DEVNULL, check=False, timeout=10)
+                meta['finished_unix'] = time.time()
+                save(output / 'meta.json', meta)
     print(output)
+
+
+def one_run(args, case, folder, info, make_config, timeout_seconds, threads, apply_after_start):
+    config = make_config(case, args.calibration, min_seconds=args.seconds, min_jobs=1,
+                         experiment='experiment1', coverage_factor=4)
+    save(folder / 'workload.json', config)
+    sampler = subprocess.Popen(
+        ['sudo', '-n', 'taskset', '-c', '0', '/usr/bin/python3', '-I', '-B', str(Path(__file__)),
+         'sample', str(folder), '--uid', str(os.getuid()), '--gid', str(os.getgid()),
+         '--interval', str(args.interval), '--max-seconds', str(args.seconds + 120)],
+        stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
+    require(sampler.stdout.readline().strip() == 'ready', 'Sampler did not start')
+    with (folder / 'console.log').open('w') as log:
+        rt_app = subprocess.Popen(['taskset', '-c', f'0,{CPU}', str(ROOT / 'work/build-rt-app/src/rt-app'),
+                                   'workload.json'], cwd=folder, stdout=log, stderr=subprocess.STDOUT,
+                                  start_new_session=True)
+        try:
+            if info['task_slice_ns'] is not None:
+                found = threads(rt_app.pid, case['workers'] + 1)
+                periodic = [t['tid'] for t in found if t['name'] == 'periodic-0']
+                info['task_slice'] = apply_after_start(rt_app.pid, periodic[0], info['task_slice_ns'])
+            code = rt_app.wait(timeout=timeout_seconds(config) + 60)
+        finally:
+            if rt_app.poll() is None:
+                rt_app.kill()
+                rt_app.wait()
+            save(folder / 'run.json', info)
+    sampler.communicate('stop\n', timeout=300)
+    require(code == 0, f'rt-app failed in {folder}')
+    require(sampler.returncode == 0, f'Sampler failed in {folder}')
 
 
 # ---------------------------------------------------------------- node: root sampler
@@ -161,7 +211,8 @@ def ns(whole, frac):
     return -value if whole.startswith('-') else value
 
 
-TASK = re.compile(r'^(>R| \S)\s*(\S.*?)\s+(\d+)\s+(-?\d+)\.(\d{6})\s+([EN])\s+(-?\d+)\.(\d{6})\s+'
+# 6.12 prints 'S' (custom slice) or a space between deadline and slice; 6.6 prints nothing there.
+TASK = re.compile(r'^(>R| \S)\s*(\S.*?)\s+(\d+)\s+(-?\d+)\.(\d{6})\s+([EN])\s+(-?\d+)\.(\d{6})\s+(S\s+)?'
                   r'(-?\d+)\.(\d{6})\s+(-?\d+)\.(\d{6})\s+(\d+)\s+(\d+)\s.*?(\s/\S*)?$')
 CFS = re.compile(r'^cfs_rq\[\d+\]:(\S*)$')
 FIELD = re.compile(r'^\s+\.(\w+)\s+:\s+(-?\d+)(?:\.(\d{6}))?$')
@@ -191,8 +242,9 @@ def parse_snapshot(block):
                 g = task.groups()
                 tasks.append(dict(state=g[0].strip(), running=g[0] == '>R', comm=g[1], pid=int(g[2]),
                                   vruntime=ns(g[3], g[4]), eligible=g[5] == 'E', deadline=ns(g[6], g[7]),
-                                  slice=ns(g[8], g[9]), sum_exec=ns(g[10], g[11]), switches=int(g[12]),
-                                  prio=int(g[13]), group=(g[14] or ' /').strip()))
+                                  custom_slice=g[8] is not None, slice=ns(g[9], g[10]),
+                                  sum_exec=ns(g[11], g[12]), switches=int(g[13]), prio=int(g[14]),
+                                  group=(g[15] or ' /').strip()))
     return dict(cfs_rq=cfs, tasks=tasks)
 
 
@@ -263,14 +315,20 @@ def analyze_case(folder):
         groups = {t['group'] for t in ours}
         if len(groups) != 1 or next(iter(groups)) not in snap['cfs_rq']:
             continue
-        rq = snap['cfs_rq'][next(iter(groups))]
+        group = next(iter(groups))
+        rq = snap['cfs_rq'][group]
         V = rq['avg_vruntime']
+        # Entities queued on this cfs_rq that are not runnable tasks: on 6.12, sleeping tasks kept queued by
+        # DELAY_DEQUEUE (a child group entity would also count; the rt-app group has none).
+        runnable = sum(1 for t in snap['tasks'] if t['group'] == group and t['state'] in ('R', '>R'))
         entry = dict(t_ms=ms(snap['before']), read_ms=round((snap['after'] - snap['before']) / 1e6, 3), V=V,
-                     nr_running=rq.get('nr_running'), tasks={})
+                     nr_running=rq.get('nr_running'), queued_sleepers=(rq.get('nr_running') or 0) - runnable,
+                     tasks={})
         for t in ours:
             entry['tasks'][t['comm']] = t
             snap_rows.append(dict(t_ms=entry['t_ms'], read_ms=entry['read_ms'], V_ms=round(V / 1e6, 6),
-                                  nr_running=entry['nr_running'], task=t['comm'],
+                                  nr_running=entry['nr_running'], queued_sleepers=entry['queued_sleepers'],
+                                  task=t['comm'],
                                   state='running' if t['running'] else t['state'],
                                   lag_ms=round((V - t['vruntime']) / 1e6, 6),
                                   eligible=int(t['eligible']),
@@ -285,8 +343,12 @@ def analyze_case(folder):
     wake_rows = []
     wakeups = [e for e in events if e['event'] == 'wakeup' and e['woken'].startswith('periodic-')]
     switches_in = [e for e in events if e['event'] == 'switch' and e['next'].startswith('periodic-')]
+    run_info = json.loads((folder / 'run.json').read_text()) if (folder / 'run.json').exists() else {}
+    applied_us = (run_info.get('task_slice') or {}).get('applied_monotonic_us')
     for k, r in enumerate(rows[1:], start=1):
         release, start = (t_first_us + k * period_us) * 1000, r['start'] * 1000
+        if applied_us is not None and release < applied_us * 1000:
+            continue
         wake = next((e['t_ns'] for e in wakeups if release - 500_000 <= e['t_ns'] <= start + 200_000), None)
         ran = next((e['t_ns'] for e in switches_in if e['t_ns'] >= (wake or release)), None)
         if wake is None or ran is None:
@@ -298,6 +360,13 @@ def analyze_case(folder):
                    lateness_ms=round((start - release) / 1e6, 4), wait_after_wakeup_ms=round((ran - wake) / 1e6, 4),
                    switches_while_waiting=len(hogs_in_between),
                    hogs_run_while_waiting=' '.join(e['next'] for e in hogs_in_between))
+        before = [s for s in by_time if s['t_ms'] < ms(wake) and 'periodic-0' in s['tasks']]
+        if before:
+            b = before[-1]
+            bp = b['tasks']['periodic-0']
+            row.update(before_wakeup_snapshot_ms=b['t_ms'], before_wakeup_state=bp['state'],
+                       before_wakeup_lag_ms=round((b['V'] - bp['vruntime']) / 1e6, 4),
+                       before_wakeup_queued_sleepers=b['queued_sleepers'])
         if waiting:
             s = waiting[0]
             p = s['tasks']['periodic-0']
@@ -329,15 +398,29 @@ def write_csv(path, rows):
         writer.writerows(rows)
 
 
+def run_summary(folder, wakes):
+    """One line per run: how late the periodic thread started (all logged jobs after the slice applied)."""
+    late = sorted(w['lateness_ms'] for w in wakes)
+    pick = lambda q: late[min(len(late) - 1, int(q * len(late)))] if late else ''
+    return dict(run=str(folder), jobs=len(late), late_over_1ms=sum(x > 1 for x in late),
+                lateness_p50_ms=pick(.5), lateness_p99_ms=pick(.99), lateness_max_ms=late[-1] if late else '',
+                delayed_at_wakeup=sum(1 for w in wakes if w.get('before_wakeup_queued_sleepers', 0) > 0
+                                      and w.get('before_wakeup_state') not in ('R', '>R')))
+
+
 def analyze(args):
     root = Path(args.dir)
-    for folder in sorted(p for p in root.iterdir() if (p / 'snapshots.txt').exists()):
+    summaries = []
+    for folder in sorted(p.parent for p in root.rglob('snapshots.txt')):
         snaps, events, wakes = analyze_case(folder)
         write_csv(folder / 'snapshots.csv', snaps)
         write_csv(folder / 'events.csv', events)
         write_csv(folder / 'wakeups.csv', wakes)
-        print(f'{folder.name}: {len({r["t_ms"] for r in snaps})} snapshots, {len(events)} events, '
-              f'{len(wakes)} jobs matched')
+        summary = run_summary(folder.relative_to(root), wakes)
+        summaries.append(summary)
+        print(f'{folder.relative_to(root)}: {len({r["t_ms"] for r in snaps})} snapshots, {len(events)} events, '
+              f'{len(wakes)} jobs matched, {summary["late_over_1ms"]} late > 1 ms')
+    write_csv(root / 'runs.csv', summaries)
 
 
 def main(argv=None):
@@ -346,6 +429,8 @@ def main(argv=None):
     p = commands.add_parser('run')
     p.add_argument('name')
     p.add_argument('--case', nargs='+', default=list(DEFAULT_CASES))
+    p.add_argument('--condition', nargs='+', help='Labels from CONDITIONS for the booted series (default: first)')
+    p.add_argument('--runs', type=int, default=1, help='Fresh rt-app runs per condition and case')
     p.add_argument('--seconds', type=float, default=4)
     p.add_argument('--interval', type=float, default=0.0005, help='Sleep between snapshots (s)')
     p.add_argument('--calibration', type=int, default=34)

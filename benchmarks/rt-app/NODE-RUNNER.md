@@ -296,3 +296,26 @@ writes `snapshots.csv` (lag and deadline − V per task), `events.csv` and
 `wakeups.csv` (one row per job: when it woke, what the kernel showed while it
 waited, and which hogs ran first). It takes the same locks as the chain, so it
 cannot overlap a running dataset; it restores CPU 2's governor at the end.
+
+It also runs on the 6.12 EEVDF kernel. `--condition` picks settings from
+`CONDITIONS` (6.6: `base`, `slice-750us-HRTICK`, `NO_PLACE_LAG`; 6.12: `default`,
+`task-slice-100us`, `task-slice-100us-NO_DELAY_DEQUEUE`) and `--runs N` repeats
+each case with a fresh rt-app; output is `NAME/<condition>/<case>/run-<k>`. A
+per-task slice is applied after the periodic thread starts, and earlier jobs are
+left out. `analyze` also writes `runs.csv` (per run: jobs, how many started more
+than 1 ms late, lateness p50/p99/max) and, per wake-up, the periodic thread's
+state and lag in the last snapshot before it woke. `queued_sleepers` is the
+cfs_rq's `nr_running` minus its runnable tasks: on 6.12 a positive value is a
+sleeping task kept queued by DELAY_DEQUEUE; ±1 also appears now and then because
+the task list and the cfs_rq fields are read at slightly different moments.
+Settings are put back to the defaults at the end.
+
+### Round 5 (`--plan round5`)
+
+Two blocks, the booted kernel's block first. `hrslice-6.6-eevdf`: Exp 2 again
+with HRTICK on (base 3 ms without HRTICK, then 3, 1.5, 0.75 and 0.375 ms with
+HRTICK), 3 mechanism cases, `--mech-repeats` (6). `tsabl-6.12-eevdf`: the 100 us
+per-task slice with one 6.12 feature off (none, `NO_DELAY_DEQUEUE`,
+`NO_PLACE_LAG`, `NO_PREEMPT_SHORT`), 3 cases, `--ablation-repeats` (10), to find
+what decides whether a 100 us run is fast or slow. No smoke mode: the feature
+toggles, HRTICK and the task slice were all smoke-tested in earlier rounds.

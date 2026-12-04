@@ -39,7 +39,8 @@ EXP2_SLICES = (750000, 1500000)
 EXP2_WORKERS = (4, 8)
 EXP2_PERIODS_MS = (10, 16, 25, 50)
 FEATURES_PATH = Path('/sys/kernel/debug/sched/features')
-TOGGLED_FEATURES = ('WAKEUP_PREEMPTION', 'GENTLE_FAIR_SLEEPERS', 'HRTICK', 'RUN_TO_PARITY', 'PLACE_LAG')
+TOGGLED_FEATURES = ('WAKEUP_PREEMPTION', 'GENTLE_FAIR_SLEEPERS', 'HRTICK', 'RUN_TO_PARITY', 'PLACE_LAG',
+                    'DELAY_DEQUEUE', 'PREEMPT_SHORT')
 CPUFREQ = Path('/sys/devices/system/cpu/cpu2/cpufreq')
 NO_TURBO = Path('/sys/devices/system/cpu/intel_pstate/no_turbo')
 MECH_CASES = ('work-1000_period-10000_workers-4', 'work-1000_period-10000_workers-8',
@@ -65,7 +66,17 @@ RQ2_FOLLOWUP = {'default': (None, (), None), 'default-HRTICK': (None, ('HRTICK',
                 'task-slice-100us': (None, (), 100000),
                 'task-slice-100us-HRTICK': (None, ('HRTICK',), 100000),
                 'task-slice-100us-NO_RUN_TO_PARITY': (None, ('NO_RUN_TO_PARITY',), 100000)}
-MULTI_SERIES = ('round2', 'round3', 'ablation', 'round4')
+# Round 5, 6.6 EEVDF: Exp 2 again, now with HRTICK (the slice is enforced on time), plus the default control.
+SLICE_HRTICK = {'base': (3000000, (), None), 'slice-3000us-HRTICK': (3000000, ('HRTICK',), None),
+                'slice-1500us-HRTICK': (1500000, ('HRTICK',), None),
+                'slice-750us-HRTICK': (750000, ('HRTICK',), None),
+                'slice-375us-HRTICK': (375000, ('HRTICK',), None)}
+# Round 5, 6.12 EEVDF: which 6.12 feature makes 100 us task-slice runs land in the slow mode?
+TASK_SLICE_ABLATION = {'task-slice-100us': (None, (), 100000),
+                       'task-slice-100us-NO_DELAY_DEQUEUE': (None, ('NO_DELAY_DEQUEUE',), 100000),
+                       'task-slice-100us-NO_PLACE_LAG': (None, ('NO_PLACE_LAG',), 100000),
+                       'task-slice-100us-NO_PREEMPT_SHORT': (None, ('NO_PREEMPT_SHORT',), 100000)}
+MULTI_SERIES = ('round2', 'round3', 'ablation', 'round4', 'round5')
 DEFAULT_REBOOT_S = 600
 SAFETY_S = 300
 EST = timezone(timedelta(hours=-5), 'EST')
@@ -228,6 +239,22 @@ def build_round4_blocks(start, *, followup_repeats=6, mech_repeats=6, exp1_repea
                     for c in _shuffled(exp1, seed * 7 + repeat * 13)]
             blocks.append(dict(id=f'exp1-6.12-r{repeat}-{variant}', experiment='exp1', repeat=repeat, series='6.12',
                                variant=variant, slice_ns=None, group='main', jobs=jobs))
+    return blocks
+
+
+def build_round5_blocks(booted, *, slice_repeats=6, ablation_repeats=10, seed=12000):
+    """6.6 EEVDF slice sweep with HRTICK and the 6.12 EEVDF task-slice feature ablation (one boot each).
+
+    The block for the booted kernel (series, variant) goes first, saving a reboot."""
+    from experiment1_spec import all_cases
+    known = {c['id']: c for c in all_cases()}
+    mech = [known[i] for i in MECH_CASES]
+    blocks = [condition_block('hrslice-6.6-eevdf', 'hrslice', '6.6', 'eevdf', SLICE_HRTICK, mech, slice_repeats,
+                              'main', seed + 1),
+              condition_block('tsabl-6.12-eevdf', 'tsabl', '6.12', 'eevdf', TASK_SLICE_ABLATION, mech,
+                              ablation_repeats, 'main', seed + 2)]
+    if booted == ('6.12', 'eevdf'):
+        blocks.reverse()
     return blocks
 
 
@@ -414,7 +441,11 @@ def initialize(args, output):
     end = datetime.fromisoformat(args.end)
     require(end.tzinfo is not None and end.timestamp() > time.time() + 600, 'End must be a future time with offset')
     start = os.uname().release.rsplit('-', 1)[1]
-    if args.plan == 'round4':
+    if args.plan == 'round5':
+        require(not args.smoke, 'Round 5 reuses smoke-tested code paths (feature toggles, HRTICK, task slice)')
+        blocks = build_round5_blocks(booted_key(), slice_repeats=args.mech_repeats, ablation_repeats=args.ablation_repeats,
+                                     seed=args.seed)
+    elif args.plan == 'round4':
         require(not args.smoke, 'Round 4 reuses code paths already smoke-tested in rounds 2-3 and the ablation')
         blocks = build_round4_blocks(start, followup_repeats=args.rq2_repeats, mech_repeats=args.mech_repeats,
                                      exp1_repeats=args.exp1_repeats, seed=args.seed)

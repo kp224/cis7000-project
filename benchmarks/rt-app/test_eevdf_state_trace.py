@@ -46,6 +46,18 @@ class EevdfStateTraceTest(unittest.TestCase):
                          (99_500_000, 101_000_000, '/user.slice/x'))
         self.assertEqual(trace.ns('-1', '048576'), -1_048_576)
 
+    def test_parse_612_task_lines(self):
+        block = SNAPSHOT.replace(
+            ' R      periodic-0  1235       100.200000 N       103.200000         3.000000',
+            ' S      periodic-0  1235       100.200000 N       103.200000 S         0.100000')
+        block = block.replace('         3.000000        50.000000     10', '   '
+                              '      3.000000        50.000000     10', 1)
+        snap = trace.parse_snapshot(block)
+        periodic = next(t for t in snap['tasks'] if t['comm'] == 'periodic-0')
+        self.assertEqual((periodic['state'], periodic['custom_slice'], periodic['slice'], periodic['sum_exec']),
+                         ('S', True, 100_000, 5_000_000))
+        self.assertFalse(snap['tasks'][0]['custom_slice'])
+
     def test_cpu_section(self):
         text = 'Sched Debug\ncpu#1, 1 MHz\nA\ncpu#2, 1 MHz\nB\ncpu#3, 1 MHz\nC\n'
         self.assertEqual(trace.cpu_section(text), 'cpu#2, 1 MHz\nB\n')
@@ -66,6 +78,8 @@ class EevdfStateTraceTest(unittest.TestCase):
             (folder / 'snapshots.txt').write_text(f'@@ 1010500000 1010600000\n{SNAPSHOT}')
             (folder / 'sched-events.txt').write_text(EVENTS)
             snaps, events, wakes = trace.analyze_case(folder)
+            (folder / 'run.json').write_text(json.dumps({'task_slice': {'applied_monotonic_us': 1_015_000}}))
+            self.assertEqual(trace.analyze_case(folder)[2], [])  # job 1 was released before the slice applied
         self.assertEqual(len(snaps), 3)  # rt-app threads only
         periodic = next(r for r in snaps if r['task'] == 'periodic-0')
         self.assertEqual((periodic['lag_ms'], periodic['eligible'], periodic['deadline_minus_V_ms']), (-0.2, 0, 3.2))
@@ -76,6 +90,11 @@ class EevdfStateTraceTest(unittest.TestCase):
         self.assertEqual((w['running'], w['periodic_eligible'], w['hogs_eligible_with_earlier_deadline']),
                          ('background-1', 0, 2))
         self.assertEqual((w['hogs_run_while_waiting'], w['switches_while_waiting']), ('background-2', 1))
+        # The snapshot was taken after the wake-up, so there is no 'before' snapshot here.
+        self.assertNotIn('before_wakeup_state', w)
+        self.assertEqual(snaps[0]['queued_sleepers'], 0)
+        summary = trace.run_summary(Path('x'), wakes)
+        self.assertEqual((summary['jobs'], summary['late_over_1ms'], summary['lateness_max_ms']), (1, 1, 3.5))
 
 
 if __name__ == '__main__':
